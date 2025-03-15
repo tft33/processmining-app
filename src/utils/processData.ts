@@ -6,75 +6,142 @@ import {
   ProcessEdge,
   Metrics,
   Variant,
-  CaseDetails
+  CaseDetails,
+  ColumnMapping
 } from "@/types";
 
-// Parse CSV file into event log entries
-export const parseCSV = (csvText: string): EventLogEntry[] => {
+// Parse CSV file into event log entries with column mapping
+export const parseCSV = (csvText: string, columnMappings?: ColumnMapping[]): EventLogEntry[] => {
   try {
     const lines = csvText.trim().split("\n");
     const headers = lines[0].split(",").map(h => h.trim());
     
-    // Check required columns
-    const requiredColumns = ["case_id", "activity", "timestamp"];
-    const headerMap: Record<string, number> = {};
-    
-    headers.forEach((header, index) => {
-      const normalizedHeader = header.toLowerCase();
-      headerMap[normalizedHeader] = index;
+    // If no column mappings are provided, use default name-based mapping
+    if (!columnMappings) {
+      // Map columns based on their names
+      const headerMap: Record<string, number> = {};
       
-      // Handle common naming variations
-      if (normalizedHeader === "case" || normalizedHeader === "caseid") {
-        headerMap["case_id"] = index;
-      } else if (normalizedHeader === "activity_name" || normalizedHeader === "event") {
-        headerMap["activity"] = index;
-      } else if (normalizedHeader === "time" || normalizedHeader === "time:timestamp") {
-        headerMap["timestamp"] = index;
-      }
-    });
-    
-    // Validate required columns
-    const missingColumns = requiredColumns.filter(col => headerMap[col] === undefined);
-    if (missingColumns.length > 0) {
-      throw new Error(`Missing required columns: ${missingColumns.join(", ")}`);
-    }
-    
-    // Parse data rows
-    const result: EventLogEntry[] = [];
-    for (let i = 1; i < lines.length; i++) {
-      if (!lines[i].trim()) continue;
-      
-      const values = lines[i].split(",").map(v => v.trim());
-      const entry: EventLogEntry = {
-        caseId: values[headerMap["case_id"]],
-        activity: values[headerMap["activity"]],
-        timestamp: values[headerMap["timestamp"]],
-      };
-      
-      // Add optional columns if present
-      if (headerMap["resource"] !== undefined) {
-        entry.resource = values[headerMap["resource"]];
-      }
-      
-      if (headerMap["cost"] !== undefined) {
-        entry.cost = parseFloat(values[headerMap["cost"]]);
-      }
-      
-      // Add any other columns as custom attributes
       headers.forEach((header, index) => {
         const normalizedHeader = header.toLowerCase();
-        if (!["case_id", "activity", "timestamp", "resource", "cost"].includes(normalizedHeader)) {
-          entry[header] = values[index];
+        headerMap[normalizedHeader] = index;
+        
+        // Handle common naming variations
+        if (normalizedHeader === "case" || normalizedHeader === "caseid") {
+          headerMap["case_id"] = index;
+        } else if (normalizedHeader === "activity_name" || normalizedHeader === "event") {
+          headerMap["activity"] = index;
+        } else if (normalizedHeader === "time" || normalizedHeader === "time:timestamp") {
+          headerMap["timestamp"] = index;
         }
       });
       
-      result.push(entry);
+      // Validate required columns
+      const requiredColumns = ["case_id", "activity", "timestamp"];
+      const missingColumns = requiredColumns.filter(col => headerMap[col] === undefined);
+      if (missingColumns.length > 0) {
+        throw new Error(`Missing required columns: ${missingColumns.join(", ")}`);
+      }
+      
+      // Parse data rows
+      const result: EventLogEntry[] = [];
+      for (let i = 1; i < lines.length; i++) {
+        if (!lines[i].trim()) continue;
+        
+        const values = lines[i].split(",").map(v => v.trim());
+        const entry: EventLogEntry = {
+          caseId: values[headerMap["case_id"]],
+          activity: values[headerMap["activity"]],
+          timestamp: values[headerMap["timestamp"]],
+        };
+        
+        // Add optional columns if present
+        if (headerMap["resource"] !== undefined) {
+          entry.resource = values[headerMap["resource"]];
+        }
+        
+        if (headerMap["cost"] !== undefined) {
+          entry.cost = parseFloat(values[headerMap["cost"]]);
+        }
+        
+        // Add any other columns as custom attributes
+        headers.forEach((header, index) => {
+          const normalizedHeader = header.toLowerCase();
+          if (!["case_id", "activity", "timestamp", "resource", "cost"].includes(normalizedHeader)) {
+            entry[header] = values[index];
+          }
+        });
+        
+        result.push(entry);
+      }
+      
+      // Sort by timestamp
+      result.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+      
+      return result;
+    } else {
+      // Use provided column mappings
+      const mappingsBySource: Record<string, ColumnMapping> = {};
+      columnMappings.forEach(mapping => {
+        mappingsBySource[mapping.source] = mapping;
+      });
+      
+      // Find the indices of required columns
+      const requiredMap: Record<string, number> = {};
+      const targetToSource: Record<string, string> = {};
+      
+      headers.forEach((header, index) => {
+        const mapping = mappingsBySource[header];
+        if (mapping) {
+          if (mapping.target === 'case_id' || mapping.target === 'activity' || mapping.target === 'timestamp') {
+            requiredMap[mapping.target] = index;
+          }
+          targetToSource[mapping.target] = header;
+        }
+      });
+      
+      // Validate required mappings
+      const requiredTargets = ['case_id', 'activity', 'timestamp'];
+      const missingTargets = requiredTargets.filter(target => requiredMap[target] === undefined);
+      if (missingTargets.length > 0) {
+        throw new Error(`Missing required column mappings: ${missingTargets.join(", ")}`);
+      }
+      
+      // Parse data rows
+      const result: EventLogEntry[] = [];
+      for (let i = 1; i < lines.length; i++) {
+        if (!lines[i].trim()) continue;
+        
+        const values = lines[i].split(",").map(v => v.trim());
+        const entry: EventLogEntry = {
+          caseId: values[requiredMap['case_id']],
+          activity: values[requiredMap['activity']],
+          timestamp: values[requiredMap['timestamp']],
+        };
+        
+        // Add optional mapped columns
+        headers.forEach((header, index) => {
+          const mapping = mappingsBySource[header];
+          if (mapping) {
+            if (mapping.target === 'resource') {
+              entry.resource = values[index];
+            } else if (mapping.target === 'cost') {
+              entry.cost = parseFloat(values[index]);
+            } else if (mapping.target === 'other') {
+              // Use the custom label or source column name
+              const key = mapping.label || mapping.source;
+              entry[key] = values[index];
+            }
+          }
+        });
+        
+        result.push(entry);
+      }
+      
+      // Sort by timestamp
+      result.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+      
+      return result;
     }
-    
-    // Sort by timestamp
-    result.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
-    
-    return result;
   } catch (error) {
     console.error("Error parsing CSV:", error);
     throw error;
@@ -180,6 +247,47 @@ export const generateProcessMap = (eventLog: EventLogEntry[]): ProcessMap => {
   };
 };
 
+// Find rework activities (repeated activities within cases)
+export const findReworkActivities = (eventLog: EventLogEntry[]): { 
+  reworkActivities: Record<string, number>,
+  reworkTotal: number,
+  reworkPercentage: number
+} => {
+  const caseEvents: Record<string, EventLogEntry[]> = {};
+  const reworkActivities: Record<string, number> = {};
+  let reworkTotal = 0;
+  
+  // Group events by case
+  eventLog.forEach(entry => {
+    if (!caseEvents[entry.caseId]) {
+      caseEvents[entry.caseId] = [];
+    }
+    caseEvents[entry.caseId].push(entry);
+  });
+  
+  // Find repeated activities within each case
+  Object.values(caseEvents).forEach(events => {
+    events.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+    
+    const seenActivities = new Set<string>();
+    events.forEach(event => {
+      if (seenActivities.has(event.activity)) {
+        // This is a repeated activity
+        reworkActivities[event.activity] = (reworkActivities[event.activity] || 0) + 1;
+        reworkTotal++;
+      } else {
+        seenActivities.add(event.activity);
+      }
+    });
+  });
+  
+  // Calculate overall rework percentage
+  const totalActivities = eventLog.length;
+  const reworkPercentage = (reworkTotal / totalActivities) * 100;
+  
+  return { reworkActivities, reworkTotal, reworkPercentage };
+};
+
 // Calculate metrics from event log
 export const calculateMetrics = (eventLog: EventLogEntry[]): Metrics => {
   const caseEvents: Record<string, EventLogEntry[]> = {};
@@ -260,6 +368,9 @@ export const calculateMetrics = (eventLog: EventLogEntry[]): Metrics => {
     caseVariants[variantPath]++;
   });
   
+  // Calculate rework metrics
+  const { reworkActivities, reworkPercentage } = findReworkActivities(eventLog);
+  
   return {
     totalCases: Object.keys(caseEvents).length,
     totalEvents: eventLog.length,
@@ -269,7 +380,9 @@ export const calculateMetrics = (eventLog: EventLogEntry[]): Metrics => {
     variantsCount: Object.keys(caseVariants).length,
     resourcesUtilization,
     startActivities,
-    endActivities
+    endActivities,
+    reworkActivities,
+    reworkPercentage
   };
 };
 
@@ -366,6 +479,8 @@ export const getSampleCSV = (): string => {
   return `case_id,activity,timestamp,resource,cost
 case001,Create Application,2023-01-01T09:00:00,John,50
 case001,Review Application,2023-01-02T14:30:00,Mary,100
+case001,Request Additional Information,2023-01-03T11:00:00,Bob,30
+case001,Review Application,2023-01-04T16:45:00,Mary,100
 case001,Approve Application,2023-01-05T11:15:00,Bob,75
 case002,Create Application,2023-01-03T10:20:00,John,50
 case002,Review Application,2023-01-04T16:45:00,Mary,100

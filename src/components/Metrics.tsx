@@ -6,7 +6,7 @@ import { Metrics as MetricsType } from "@/types";
 import { calculateMetrics, formatDuration } from "@/utils/processData";
 import { EventLogEntry } from "@/types";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { AlertCircleIcon, ClockIcon, FileTextIcon, UserIcon, ChevronRightIcon, ActivityIcon, CheckCircleIcon } from "lucide-react";
+import { AlertCircleIcon, ClockIcon, FileTextIcon, UserIcon, ChevronRightIcon, ActivityIcon, CheckCircleIcon, RepeatIcon } from "lucide-react";
 
 interface MetricsProps {
   eventLog: EventLogEntry[];
@@ -63,11 +63,16 @@ const Metrics: React.FC<MetricsProps> = ({ eventLog }) => {
   const endActivitiesData = Object.entries(metrics.endActivities)
     .map(([name, count]) => ({ name, count }))
     .sort((a, b) => b.count - a.count);
+    
+  const reworkActivitiesData = Object.entries(metrics.reworkActivities)
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 10);
   
   return (
     <div className="grid grid-cols-1 md:grid-cols-12 gap-6 animate-fade-in">
       {/* Main KPIs */}
-      <div className="md:col-span-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+      <div className="md:col-span-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-6">
         <Card className="shadow-sm">
           <CardContent className="p-6">
             <div className="flex items-center space-x-4">
@@ -119,6 +124,20 @@ const Metrics: React.FC<MetricsProps> = ({ eventLog }) => {
               <div>
                 <p className="text-sm font-medium text-muted-foreground">Variants</p>
                 <h3 className="text-2xl font-bold">{metrics.variantsCount.toLocaleString()}</h3>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+        
+        <Card className="shadow-sm">
+          <CardContent className="p-6">
+            <div className="flex items-center space-x-4">
+              <div className="p-2 rounded-full bg-red-100">
+                <RepeatIcon className="h-6 w-6 text-red-600" />
+              </div>
+              <div>
+                <p className="text-sm font-medium text-muted-foreground">Rework Percentage</p>
+                <h3 className="text-2xl font-bold">{metrics.reworkPercentage.toFixed(1)}%</h3>
               </div>
             </div>
           </CardContent>
@@ -199,11 +218,11 @@ const Metrics: React.FC<MetricsProps> = ({ eventLog }) => {
         </CardContent>
       </Card>
       
-      {/* Start/End activities */}
+      {/* Start/End/Rework activities */}
       <Card className="md:col-span-12 shadow-md">
         <CardHeader>
-          <CardTitle>Start & End Activities</CardTitle>
-          <CardDescription>Distribution of process start and end points</CardDescription>
+          <CardTitle>Process Analysis</CardTitle>
+          <CardDescription>Distribution of process start, end and rework activities</CardDescription>
         </CardHeader>
         <CardContent>
           <Tabs defaultValue="start">
@@ -215,6 +234,10 @@ const Metrics: React.FC<MetricsProps> = ({ eventLog }) => {
               <TabsTrigger value="end" className="flex items-center gap-1">
                 <CheckCircleIcon className="h-4 w-4" />
                 <span>End Activities</span>
+              </TabsTrigger>
+              <TabsTrigger value="rework" className="flex items-center gap-1">
+                <RepeatIcon className="h-4 w-4" />
+                <span>Rework Activities</span>
               </TabsTrigger>
             </TabsList>
             <TabsContent value="start">
@@ -255,6 +278,27 @@ const Metrics: React.FC<MetricsProps> = ({ eventLog }) => {
                     <YAxis />
                     <Tooltip />
                     <Bar dataKey="count" fill="#ef4444" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </TabsContent>
+            <TabsContent value="rework">
+              <div className="h-[250px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={reworkActivitiesData}
+                    margin={{
+                      top: 20,
+                      right: 30,
+                      left: 20,
+                      bottom: 5,
+                    }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                    <XAxis dataKey="name" />
+                    <YAxis />
+                    <Tooltip formatter={(value) => [`${value} repetitions`, "Count"]} />
+                    <Bar dataKey="count" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>

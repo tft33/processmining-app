@@ -15,6 +15,7 @@ export interface ProcessNode {
   count: number;
   x?: number;
   y?: number;
+  color?: string;
 }
 
 export interface ProcessEdge {
@@ -23,6 +24,7 @@ export interface ProcessEdge {
   target: string;
   count: number;
   label?: string;
+  color?: string;
 }
 
 export interface ProcessMap {
@@ -40,6 +42,8 @@ export interface Metrics {
   resourcesUtilization: Record<string, number>;
   startActivities: Record<string, number>;
   endActivities: Record<string, number>;
+  reworkActivities: Record<string, number>;
+  reworkPercentage: number;
 }
 
 export interface Variant {
@@ -47,6 +51,7 @@ export interface Variant {
   path: string[];
   count: number;
   percentage: number;
+  color?: string;
 }
 
 export interface CaseDetails {
@@ -57,6 +62,12 @@ export interface CaseDetails {
   activities: number;
   variant: number;
   events: EventLogEntry[];
+}
+
+export interface ColumnMapping {
+  source: string;
+  target: 'case_id' | 'activity' | 'timestamp' | 'resource' | 'cost' | 'other';
+  label?: string; // Custom label for other columns
 }
 
 export type ViewMode = 'process-map' | 'metrics' | 'event-log' | 'variants';

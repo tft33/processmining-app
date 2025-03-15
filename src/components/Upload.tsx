@@ -7,7 +7,8 @@ import { toast } from "sonner";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { parseCSV, getSampleCSV } from "@/utils/processData";
-import { EventLogEntry } from "@/types";
+import { EventLogEntry, ColumnMapping } from "@/types";
+import ColumnMappingComponent from "./ColumnMapping";
 
 interface UploadProps {
   onDataLoaded: (data: EventLogEntry[]) => void;
@@ -17,6 +18,29 @@ const Upload: React.FC<UploadProps> = ({ onDataLoaded }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [csvContent, setCsvContent] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
+  const [showMapping, setShowMapping] = useState(false);
+  const [csvColumns, setCsvColumns] = useState<string[]>([]);
+  
+  const processCSVWithMapping = (mappings: ColumnMapping[], csvData: string) => {
+    try {
+      const data = parseCSV(csvData, mappings);
+      onDataLoaded(data);
+      toast.success("CSV file processed successfully!");
+    } catch (error) {
+      if (error instanceof Error) {
+        setErrorMessage(error.message);
+        toast.error("Error processing CSV file");
+      }
+    } finally {
+      setIsLoading(false);
+      setShowMapping(false);
+    }
+  };
+  
+  const extractHeadersFromCSV = (csv: string): string[] => {
+    const firstLine = csv.split('\n')[0];
+    return firstLine.split(',').map(header => header.trim());
+  };
   
   const onDrop = useCallback((acceptedFiles: File[]) => {
     setErrorMessage("");
@@ -38,16 +62,16 @@ const Upload: React.FC<UploadProps> = ({ onDataLoaded }) => {
     reader.onload = (e) => {
       const content = e.target?.result as string;
       setCsvContent(content);
+      
       try {
-        const data = parseCSV(content);
-        onDataLoaded(data);
-        toast.success("CSV file loaded successfully!");
+        const headers = extractHeadersFromCSV(content);
+        setCsvColumns(headers);
+        setShowMapping(true);
       } catch (error) {
         if (error instanceof Error) {
           setErrorMessage(error.message);
           toast.error("Error parsing CSV file");
         }
-      } finally {
         setIsLoading(false);
       }
     };
@@ -59,7 +83,7 @@ const Upload: React.FC<UploadProps> = ({ onDataLoaded }) => {
     };
     
     reader.readAsText(file);
-  }, [onDataLoaded]);
+  }, []);
   
   const { getRootProps, getInputProps, isDragActive } = useDropzone({ 
     onDrop,
@@ -76,15 +100,14 @@ const Upload: React.FC<UploadProps> = ({ onDataLoaded }) => {
     try {
       const sampleData = getSampleCSV();
       setCsvContent(sampleData);
-      const data = parseCSV(sampleData);
-      onDataLoaded(data);
-      toast.success("Sample data loaded successfully!");
+      const headers = extractHeadersFromCSV(sampleData);
+      setCsvColumns(headers);
+      setShowMapping(true);
     } catch (error) {
       if (error instanceof Error) {
         setErrorMessage(error.message);
         toast.error("Error loading sample data");
       }
-    } finally {
       setIsLoading(false);
     }
   };
@@ -95,22 +118,31 @@ const Upload: React.FC<UploadProps> = ({ onDataLoaded }) => {
       return;
     }
     
-    setIsLoading(true);
-    setErrorMessage("");
-    
     try {
-      const data = parseCSV(csvContent);
-      onDataLoaded(data);
-      toast.success("CSV content processed successfully!");
+      const headers = extractHeadersFromCSV(csvContent);
+      setCsvColumns(headers);
+      setShowMapping(true);
     } catch (error) {
       if (error instanceof Error) {
         setErrorMessage(error.message);
         toast.error("Error parsing CSV content");
       }
-    } finally {
-      setIsLoading(false);
     }
   };
+  
+  if (showMapping) {
+    return (
+      <ColumnMappingComponent 
+        columns={csvColumns} 
+        onMappingComplete={processCSVWithMapping} 
+        rawData={csvContent}
+        onCancel={() => {
+          setShowMapping(false);
+          setIsLoading(false);
+        }}
+      />
+    );
+  }
   
   return (
     <div className="w-full max-w-3xl mx-auto animate-fade-in">
@@ -170,10 +202,7 @@ const Upload: React.FC<UploadProps> = ({ onDataLoaded }) => {
                       )}
                       
                       <div className="text-xs text-muted-foreground">
-                        The CSV file should contain at least these columns: 
-                        <code className="mx-1 px-1 py-0.5 bg-muted rounded">case_id</code>, 
-                        <code className="mx-1 px-1 py-0.5 bg-muted rounded">activity</code>, 
-                        <code className="mx-1 px-1 py-0.5 bg-muted rounded">timestamp</code>
+                        You'll have the opportunity to map your CSV columns to the required fields after upload
                       </div>
                     </>
                   )}

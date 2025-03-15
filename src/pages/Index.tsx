@@ -5,6 +5,7 @@ import Upload from "@/components/Upload";
 import ProcessMap from "@/components/ProcessMap";
 import Metrics from "@/components/Metrics";
 import EventLog from "@/components/EventLog";
+import Variants from "@/components/Variants";
 import { EventLogEntry, ViewMode } from "@/types";
 import Navbar from "@/components/Navbar";
 import { toast } from "sonner";
@@ -71,14 +72,7 @@ const Index = () => {
           {viewMode === "process-map" && <ProcessMap eventLog={eventLog} />}
           {viewMode === "metrics" && <Metrics eventLog={eventLog} />}
           {viewMode === "event-log" && <EventLog eventLog={eventLog} />}
-          {viewMode === "variants" && (
-            <div className="flex items-center justify-center h-[calc(100vh-15rem)]">
-              <div className="text-center">
-                <h2 className="text-2xl font-bold mb-2">Variants View</h2>
-                <p className="text-muted-foreground">Coming soon in a future update.</p>
-              </div>
-            </div>
-          )}
+          {viewMode === "variants" && <Variants eventLog={eventLog} />}
         </div>
       )}
     </MainLayout>
