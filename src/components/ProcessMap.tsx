@@ -1,4 +1,3 @@
-
 import React, { useEffect, useState, useMemo } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -11,15 +10,18 @@ import {
   ArrowRightIcon,
   FilterIcon,
   LayersIcon,
-  SlidersHorizontalIcon
+  SlidersHorizontalIcon,
+  BarChart,
+  GroupIcon
 } from "lucide-react";
-import { ProcessMap as ProcessMapType, ProcessNode, ProcessEdge, Variant, ActivityColor } from "@/types";
+import { ProcessMap as ProcessMapType, ProcessNode, ProcessEdge, Variant, ActivityColor, VariantCluster } from "@/types";
 import { 
   generateProcessMap, 
   extractVariants, 
   getActivityColors,
   filterProcessMapByVariants,
-  filterProcessMapByActivities
+  filterProcessMapByActivities,
+  clusterVariants
 } from "@/utils/processData";
 import { EventLogEntry } from "@/types";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -34,11 +36,33 @@ interface ProcessMapProps {
   eventLog: EventLogEntry[];
 }
 
+// Extended ProcessNode interface to include both event and case counts
+interface ExtendedProcessNode extends ProcessNode {
+  eventCount: number;
+  caseCount: number;
+}
+
+// Extended ProcessEdge interface to include both event and case counts
+interface ExtendedProcessEdge extends ProcessEdge {
+  eventCount: number;
+  caseCount: number;
+  isBackEdge?: boolean;
+  isDeviation?: boolean;
+  deviationScore?: number;
+}
+
+// Extended ProcessMap interface 
+interface ExtendedProcessMap {
+  nodes: ExtendedProcessNode[];
+  edges: ExtendedProcessEdge[];
+}
+
 type FlowDirection = "top-to-bottom" | "left-to-right";
+type CountType = "event" | "case";
 
 const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
-  const [processMap, setProcessMap] = useState<ProcessMapType | null>(null);
-  const [originalMap, setOriginalMap] = useState<ProcessMapType | null>(null);
+  const [processMap, setProcessMap] = useState<ExtendedProcessMap | null>(null);
+  const [originalMap, setOriginalMap] = useState<ExtendedProcessMap | null>(null);
   const [zoom, setZoom] = useState(1);
   const [loading, setLoading] = useState(true);
   const [dimensions, setDimensions] = useState({ width: 800, height: 600 });
@@ -50,13 +74,97 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
   const [selectedActivities, setSelectedActivities] = useState<string[]>([]);
   const [pathThreshold, setPathThreshold] = useState(0);
   const [maxPathCount, setMaxPathCount] = useState(0);
-
+  const [countType, setCountType] = useState<CountType>("event");
+  
+  // Add state for clusters
+  const [clusters, setClusters] = useState<VariantCluster[]>([]);
+  const [selectedClusters, setSelectedClusters] = useState<number[]>([]);
+  const [numClusters, setNumClusters] = useState(5); // Default number of clusters
+  
+  // Panning state
+  const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+  
   const NODE_RADIUS = 20; // Smaller nodes
   
   const NODE_COLORS = {
     start: "#22c55e", // Green
     activity: "#3b82f6", // Blue
     end: "#ef4444", // Red
+  };
+  
+  // Mouse event handlers for panning
+  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    // Only set dragging when left mouse button is pressed
+    if (e.button === 0) {
+      setIsDragging(true);
+      setDragStart({ x: e.clientX, y: e.clientY });
+      
+      // Change cursor style during dragging
+      const container = document.getElementById("process-map-container");
+      if (container) {
+        container.style.cursor = "grabbing";
+      }
+      
+      // Prevent text selection during drag
+      e.preventDefault();
+    }
+  };
+  
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isDragging) return;
+    
+    // Calculate how far the mouse has moved since the drag start
+    const dx = e.clientX - dragStart.x;
+    const dy = e.clientY - dragStart.y;
+    
+    // Update the pan offset with boundary constraints
+    // Prevent excessive panning away from the map
+    const maxPanDistance = Math.max(dimensions.width, dimensions.height) * 2;
+    
+    setPanOffset(prev => {
+      const newX = prev.x + dx / zoom;
+      const newY = prev.y + dy / zoom;
+      
+      // Apply constraints to avoid excessive panning
+      return { 
+        x: Math.max(-maxPanDistance, Math.min(maxPanDistance, newX)), 
+        y: Math.max(-maxPanDistance, Math.min(maxPanDistance, newY))
+      };
+    });
+    
+    setDragStart({ x: e.clientX, y: e.clientY });
+    
+    // Prevent text selection during drag
+    e.preventDefault();
+  };
+  
+  const handleMouseUp = () => {
+    setIsDragging(false);
+    
+    // Reset cursor style
+    const container = document.getElementById("process-map-container");
+    if (container) {
+      container.style.cursor = "grab";
+    }
+  };
+  
+  const handleMouseLeave = () => {
+    if (isDragging) {
+      setIsDragging(false);
+      
+      // Reset cursor style
+      const container = document.getElementById("process-map-container");
+      if (container) {
+        container.style.cursor = "grab";
+      }
+    }
+  };
+  
+  // Reset pan when zoom changes
+  const resetPan = () => {
+    setPanOffset({ x: 0, y: 0 });
   };
   
   useEffect(() => {
@@ -85,24 +193,202 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
       const colors = getActivityColors(eventLog);
       setActivityColors(colors);
       
-      // Generate full process map with variant info
-      const fullMap = generateProcessMap(eventLog, numberedVariants);
+      // Generate extended process map with both event and case counts
+      const fullMap = generateExtendedProcessMap(eventLog, numberedVariants);
       setOriginalMap(fullMap);
       
-      // Find the maximum path count for threshold
-      const maxCount = Math.max(...fullMap.edges.map(edge => edge.count));
+      // Find the maximum path count for threshold based on current count type
+      const maxCount = Math.max(...fullMap.edges.map(edge => 
+        countType === 'event' ? edge.eventCount : edge.caseCount
+      ));
       setMaxPathCount(maxCount);
       setPathThreshold(0); // Default to showing all paths
       
       // By default, select all activities
       const allActivities = Array.from(new Set(eventLog.map(e => e.activity)));
       setSelectedActivities(allActivities);
+      
+      // Generate variant clusters
+      const generatedClusters = clusterVariants(numberedVariants, numClusters);
+      setClusters(generatedClusters);
+      
+      // By default, select all clusters
+      const allClusterIds = generatedClusters.map(c => c.id);
+      setSelectedClusters(allClusterIds);
     } catch (error) {
       console.error("Error generating initial process map data:", error);
     } finally {
       setLoading(false);
     }
-  }, [eventLog]);
+  }, [eventLog, numClusters]);
+  
+  // Generate an extended process map with both event and case counts
+  const generateExtendedProcessMap = (eventLog: EventLogEntry[], variants: Variant[]): ExtendedProcessMap => {
+    // Create a map to track cases for each node and edge
+    const nodeCasesMap: Record<string, Set<string>> = {};
+    const edgeCasesMap: Record<string, Set<string>> = {};
+    
+    // Create maps to track event counts
+    const nodeEventCountMap: Record<string, number> = {};
+    const edgeEventCountMap: Record<string, number> = {};
+    
+    // Create map to track variant IDs for each edge
+    const edgeVariantsMap: Record<string, Set<number>> = {};
+    
+    // Process the event log
+    const caseActivities: Record<string, string[]> = {};
+    
+    // Group activities by case
+    eventLog.forEach(event => {
+      if (!caseActivities[event.caseId]) {
+        caseActivities[event.caseId] = [];
+      }
+      caseActivities[event.caseId].push(event.activity);
+    });
+    
+    // Process each case to count events and track unique cases
+    Object.entries(caseActivities).forEach(([caseId, activities]) => {
+      // Add start node
+      const startNodeId = 'start';
+      if (!nodeCasesMap[startNodeId]) {
+        nodeCasesMap[startNodeId] = new Set();
+        nodeEventCountMap[startNodeId] = 0;
+      }
+      nodeCasesMap[startNodeId].add(caseId);
+      nodeEventCountMap[startNodeId]++;
+      
+      // Process each activity in the case
+      activities.forEach((activity, index) => {
+        // Add node for current activity
+        if (!nodeCasesMap[activity]) {
+          nodeCasesMap[activity] = new Set();
+          nodeEventCountMap[activity] = 0;
+        }
+        nodeCasesMap[activity].add(caseId);
+        nodeEventCountMap[activity]++;
+        
+        // Create edge from previous activity (or start) to current
+        const sourceId = index === 0 ? startNodeId : activities[index - 1];
+        const targetId = activity;
+        const edgeId = `${sourceId}->${targetId}`;
+        
+        if (!edgeCasesMap[edgeId]) {
+          edgeCasesMap[edgeId] = new Set();
+          edgeEventCountMap[edgeId] = 0;
+          edgeVariantsMap[edgeId] = new Set();
+        }
+        edgeCasesMap[edgeId].add(caseId);
+        edgeEventCountMap[edgeId]++;
+      });
+      
+      // Add end node
+      const endNodeId = 'end';
+      if (!nodeCasesMap[endNodeId]) {
+        nodeCasesMap[endNodeId] = new Set();
+        nodeEventCountMap[endNodeId] = 0;
+      }
+      nodeCasesMap[endNodeId].add(caseId);
+      nodeEventCountMap[endNodeId]++;
+      
+      // Create edge from last activity to end
+      if (activities.length > 0) {
+        const sourceId = activities[activities.length - 1];
+        const edgeId = `${sourceId}->${endNodeId}`;
+        
+        if (!edgeCasesMap[edgeId]) {
+          edgeCasesMap[edgeId] = new Set();
+          edgeEventCountMap[edgeId] = 0;
+          edgeVariantsMap[edgeId] = new Set();
+        }
+        edgeCasesMap[edgeId].add(caseId);
+        edgeEventCountMap[edgeId]++;
+      }
+    });
+    
+    // Now associate variants with edges based on their paths
+    variants.forEach(variant => {
+      const variantPath = variant.path;
+      
+      // Connect start to first activity
+      if (variantPath.length > 0) {
+        const edgeId = `start->${variantPath[0]}`;
+        if (edgeCasesMap[edgeId]) {
+          if (!edgeVariantsMap[edgeId]) {
+            edgeVariantsMap[edgeId] = new Set();
+          }
+          edgeVariantsMap[edgeId].add(variant.id);
+        }
+      }
+      
+      // Connect activities in sequence
+      for (let i = 0; i < variantPath.length - 1; i++) {
+        const edgeId = `${variantPath[i]}->${variantPath[i + 1]}`;
+        if (edgeCasesMap[edgeId]) {
+          if (!edgeVariantsMap[edgeId]) {
+            edgeVariantsMap[edgeId] = new Set();
+          }
+          edgeVariantsMap[edgeId].add(variant.id);
+        }
+      }
+      
+      // Connect last activity to end
+      if (variantPath.length > 0) {
+        const edgeId = `${variantPath[variantPath.length - 1]}->end`;
+        if (edgeCasesMap[edgeId]) {
+          if (!edgeVariantsMap[edgeId]) {
+            edgeVariantsMap[edgeId] = new Set();
+          }
+          edgeVariantsMap[edgeId].add(variant.id);
+        }
+      }
+    });
+    
+    // Create nodes with both count types
+    const nodes: ExtendedProcessNode[] = [
+      {
+        id: 'start',
+        label: 'Start',
+        type: 'start',
+        count: countType === 'event' ? nodeEventCountMap['start'] : nodeCasesMap['start']?.size || 0,
+        eventCount: nodeEventCountMap['start'] || 0,
+        caseCount: nodeCasesMap['start']?.size || 0
+      },
+      ...Object.keys(nodeCasesMap)
+        .filter(id => id !== 'start' && id !== 'end')
+        .map(id => ({
+          id,
+          label: id,
+          type: 'activity' as const,
+          count: countType === 'event' ? nodeEventCountMap[id] : nodeCasesMap[id]?.size || 0,
+          eventCount: nodeEventCountMap[id] || 0,
+          caseCount: nodeCasesMap[id]?.size || 0
+        })),
+      {
+        id: 'end',
+        label: 'End',
+        type: 'end' as const,
+        count: countType === 'event' ? nodeEventCountMap['end'] : nodeCasesMap['end']?.size || 0,
+        eventCount: nodeEventCountMap['end'] || 0,
+        caseCount: nodeCasesMap['end']?.size || 0
+      }
+    ];
+    
+    // Create edges with both count types
+    const edges: ExtendedProcessEdge[] = Object.keys(edgeCasesMap).map(edgeId => {
+      const [source, target] = edgeId.split('->');
+      return {
+        id: edgeId,
+        source,
+        target,
+        count: countType === 'event' ? edgeEventCountMap[edgeId] : edgeCasesMap[edgeId]?.size || 0,
+        eventCount: edgeEventCountMap[edgeId] || 0,
+        caseCount: edgeCasesMap[edgeId]?.size || 0,
+        variantIds: Array.from(edgeVariantsMap[edgeId] || new Set())
+      };
+    });
+    
+    return { nodes, edges };
+  };
   
   // Effect to handle filtering and map generation
   useEffect(() => {
@@ -111,19 +397,65 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
     try {
       setLoading(true);
       
-      // Apply variant filtering
-      let filteredMap = filterProcessMapByVariants(originalMap, selectedVariants);
+      // First determine which variants are selected through direct selection or cluster selection
+      let effectiveSelectedVariants = [...selectedVariants];
+      
+      // If any clusters are selected, add their variants to the effective selected variants
+      if (selectedClusters.length > 0) {
+        const variantsFromClusters = new Set<number>(effectiveSelectedVariants);
+        clusters
+          .filter(cluster => selectedClusters.includes(cluster.id))
+          .forEach(cluster => {
+            cluster.variants.forEach(variantId => {
+              variantsFromClusters.add(variantId);
+            });
+          });
+        effectiveSelectedVariants = Array.from(variantsFromClusters);
+      }
+      
+      // Apply variant filtering with the effective variants
+      let filteredMap = filterExtendedProcessMapByVariants(originalMap, effectiveSelectedVariants);
       
       // Apply activity filtering
-      filteredMap = filterProcessMapByActivities(filteredMap, selectedActivities);
+      filteredMap = filterExtendedProcessMapByActivities(filteredMap, selectedActivities);
       
       // Apply path threshold filtering
       if (pathThreshold > 0) {
+        // Get the highest frequency
+        const highestFrequency = Math.max(...filteredMap.edges.map(edge => 
+          countType === 'event' ? edge.eventCount : edge.caseCount
+        ));
+        
+        // First filter edges based on threshold - make it inclusive (>= instead of >)
+        const filteredEdges = filteredMap.edges.filter(edge => {
+          const edgeCount = countType === 'event' ? edge.eventCount : edge.caseCount;
+          return edgeCount >= pathThreshold;
+        });
+        
+        // Then collect node IDs that are still used in the remaining edges
+        const usedNodeIds = new Set<string>();
+        filteredEdges.forEach(edge => {
+          usedNodeIds.add(edge.source);
+          usedNodeIds.add(edge.target);
+        });
+        
+        // Filter nodes to only keep those still connected by edges
+        const filteredNodes = filteredMap.nodes.filter(node => usedNodeIds.has(node.id));
+        
         filteredMap = {
-          ...filteredMap,
-          edges: filteredMap.edges.filter(edge => edge.count >= pathThreshold)
+          nodes: filteredNodes,
+          edges: filteredEdges
         };
       }
+      
+      // Update counts based on count type
+      filteredMap.nodes.forEach(node => {
+        node.count = countType === 'event' ? node.eventCount : node.caseCount;
+      });
+      
+      filteredMap.edges.forEach(edge => {
+        edge.count = countType === 'event' ? edge.eventCount : edge.caseCount;
+      });
       
       // Topological sort and positioning
       const positionedMap = positionNodesTopological(filteredMap, flowDirection);
@@ -138,35 +470,111 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
     } finally {
       setLoading(false);
     }
-  }, [originalMap, selectedVariants, selectedActivities, pathThreshold, flowDirection, dimensions.width, dimensions.height, zoom]);
+  }, [originalMap, selectedVariants, selectedActivities, pathThreshold, flowDirection, dimensions.width, dimensions.height, zoom, countType, panOffset, clusters, selectedClusters]);
+  
+  // Filter process map by variants, but preserve both count types
+  const filterExtendedProcessMapByVariants = (map: ExtendedProcessMap, variantIds: number[]): ExtendedProcessMap => {
+    if (variantIds.length === 0 || !map) {
+      return { nodes: [], edges: [] };
+    }
+    
+    // If all variants are selected, return original map
+    if (variantIds.length === variants.length) {
+      return map;
+    }
+    
+    // Filter edges based on selected variants
+    const filteredEdges = map.edges.filter(edge => {
+      const edgeVariants = edge.variantIds || [];
+      return edgeVariants.some(id => variantIds.includes(id));
+    });
+    
+    // Collect all node IDs that are used in the filtered edges
+    const usedNodeIds = new Set<string>();
+    filteredEdges.forEach(edge => {
+      usedNodeIds.add(edge.source);
+      usedNodeIds.add(edge.target);
+    });
+    
+    // Filter nodes to only keep those that are used in edges
+    const filteredNodes = map.nodes.filter(node => usedNodeIds.has(node.id));
+    
+    return {
+      nodes: filteredNodes,
+      edges: filteredEdges
+    };
+  };
+  
+  // Filter process map by activities, but preserve both count types
+  const filterExtendedProcessMapByActivities = (map: ExtendedProcessMap, activityIds: string[]): ExtendedProcessMap => {
+    if (activityIds.length === 0 || !map) {
+      return { nodes: [], edges: [] };
+    }
+    
+    // Include start and end nodes always
+    const allowedIds = [...activityIds, 'start', 'end'];
+    
+    // Filter nodes based on selected activities
+    const filteredNodes = map.nodes.filter(node => allowedIds.includes(node.id));
+    
+    // Filter edges based on selected activities
+    const filteredEdges = map.edges.filter(edge => 
+      allowedIds.includes(edge.source) && allowedIds.includes(edge.target)
+    );
+    
+    return { nodes: filteredNodes, edges: filteredEdges };
+  };
   
   // Calculate edge width based on count
   const calculateEdgeWidth = (count: number, maxCount: number) => {
-    const minWidth = 1;
-    const maxWidth = 6;
+    const minWidth = 1.5;
+    const maxWidth = 8;
     if (maxCount === 0) return minWidth;
     return minWidth + ((count / maxCount) * (maxWidth - minWidth));
   };
   
-  // Calculate node radius based on count
-  const calculateNodeRadius = (count: number, maxCount: number) => {
-    const minRadius = NODE_RADIUS;
-    const maxRadius = NODE_RADIUS * 1.5;
-    if (maxCount === 0) return minRadius;
-    return minRadius + ((count / maxCount) * (maxRadius - minRadius));
+  // Calculate node size based on count and label
+  const calculateNodeSize = (node: ExtendedProcessNode, maxCount: number) => {
+    const baseWidth = node.type === 'activity' ? 140 : 80;
+    const baseHeight = 40;
+    
+    if (maxCount === 0) return { width: baseWidth, height: baseHeight };
+    
+    // Scale slightly based on count
+    const scaleFactor = 1 + ((node.count / maxCount) * 0.2);
+    
+    return {
+      width: baseWidth * scaleFactor,
+      height: baseHeight
+    };
   };
   
   // Generate SVG content
-  const generateSvg = (map: ProcessMapType) => {
-    // Find max counts for scaling
+  const generateSvg = (map: ExtendedProcessMap) => {
+    // Find max counts for scaling based on the selected count type
     const maxNodeCount = Math.max(...map.nodes.map(node => node.count));
     const maxEdgeCount = Math.max(...map.edges.map(edge => edge.count));
     
     const svgWidth = dimensions.width;
     const svgHeight = dimensions.height;
     
+    // Find the main path edges (highest frequency)
+    const sortedEdges = [...map.edges].sort((a, b) => b.count - a.count);
+    const topEdgeCount = sortedEdges.length > 0 ? sortedEdges[0].count : 0;
+    
     // Draw edges first (so they appear behind nodes)
     let edgesSvg = "";
+    // Store defs for animations and markers
+    let svgDefs = `
+      <defs>
+        <filter id="card-shadow" x="-50%" y="-50%" width="200%" height="200%">
+          <feDropShadow dx="0" dy="2" stdDeviation="2" flood-opacity="0.1" />
+        </filter>
+        <filter id="drop-shadow" x="-50%" y="-50%" width="200%" height="200%">
+          <feDropShadow dx="1" dy="1" stdDeviation="2" flood-opacity="0.2" />
+        </filter>
+    `;
+    
     map.edges.forEach(edge => {
       const source = map.nodes.find(node => node.id === edge.source);
       const target = map.nodes.find(node => node.id === edge.target);
@@ -176,122 +584,331 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
         return;
       }
       
-      const sourceRadius = calculateNodeRadius(source.count, maxNodeCount);
-      const targetRadius = calculateNodeRadius(target.count, maxNodeCount);
+      const sourceSize = calculateNodeSize(source, maxNodeCount);
+      const targetSize = calculateNodeSize(target, maxNodeCount);
       
-      // Calculate control points for bezier curve
+      // Calculate connection points on the edges of the cards
+      let sourceX, sourceY, targetX, targetY;
+      
+      // Check if this is a self-loop (source and target are the same node)
+      const isSelfLoop = source.id === target.id;
+      
+      // Direction from source to target
       const dx = target.x - source.x;
       const dy = target.y - source.y;
       
-      // Adjust start and end points to be on the edge of the nodes
-      const distance = Math.sqrt(dx * dx + dy * dy);
-      const sourceAngle = Math.atan2(dy, dx);
-      const targetAngle = Math.atan2(-dy, -dx);
-      
-      const sourceX = source.x + Math.cos(sourceAngle) * sourceRadius;
-      const sourceY = source.y + Math.sin(sourceAngle) * sourceRadius;
-      const targetX = target.x + Math.cos(targetAngle) * targetRadius;
-      const targetY = target.y + Math.sin(targetAngle) * targetRadius;
-      
-      // Control points for the bezier curve
-      let controlPointX, controlPointY;
-      
+      // For top-to-bottom layout
       if (flowDirection === "top-to-bottom") {
-        // For top-to-bottom, control point should be below the source
-        controlPointX = (sourceX + targetX) / 2;
-        controlPointY = sourceY + distance * 0.5;
+        // Source connects from bottom
+        sourceX = source.x;
+        sourceY = source.y + sourceSize.height / 2;
+        
+        // Target connects at top
+        targetX = target.x;
+        targetY = target.y - targetSize.height / 2;
       } else {
-        // For left-to-right, control point should be to the right of the source
-        controlPointX = sourceX + distance * 0.5;
-        controlPointY = (sourceY + targetY) / 2;
+        // For left-to-right layout
+        // Source connects from right side
+        sourceX = source.x + sourceSize.width / 2;
+        sourceY = source.y;
+        
+        // Target connects at left side
+        targetX = target.x - targetSize.width / 2;
+        targetY = target.y;
       }
       
-      // Edge path
-      const edgePath = `M${sourceX},${sourceY} Q${controlPointX},${controlPointY} ${targetX},${targetY}`;
+      // Calculate distance for curve control
+      const distance = Math.sqrt(Math.pow(targetX - sourceX, 2) + Math.pow(targetY - sourceY, 2));
       
-      const edgeWidth = calculateEdgeWidth(edge.count, maxEdgeCount);
-      const opacity = 0.7; // Higher opacity
+      // Determine edge type
+      const isBackEdge = edge.isBackEdge || false;
+      const isDeviation = edge.isDeviation || false;
+      const deviationScore = edge.deviationScore || 0;
+      const isMainPath = !isBackEdge && !isDeviation;
       
-      // Add arrowhead
-      const arrowLength = 8;
-      const arrowWidth = 5;
+      // Check if edge connects to start or end node
+      const isStartEdge = source.id === 'start';
+      const isEndEdge = target.id === 'end';
+      const isActivityToActivity = !isStartEdge && !isEndEdge;
       
-      // Calculate the angle of the line at the target point
-      const endPointAngle = Math.atan2(targetY - controlPointY, targetX - controlPointX);
+      // Determine curve type and control points
+      let path = "";
+      let controlPoint1X, controlPoint1Y, controlPoint2X, controlPoint2Y;
+      let loopSize = 0; // Define for later use with self-loops
       
-      const arrowPoint1X = targetX - arrowLength * Math.cos(endPointAngle) + arrowWidth * Math.sin(endPointAngle);
-      const arrowPoint1Y = targetY - arrowLength * Math.sin(endPointAngle) - arrowWidth * Math.cos(endPointAngle);
+      // Calculate edge width - larger for more frequent paths
+      const normalizedFrequency = edge.count / maxEdgeCount;
+      const edgeWidth = Math.max(1.5, Math.min(8, 1.5 + normalizedFrequency * 6.5));
       
-      const arrowPoint2X = targetX - arrowLength * Math.cos(endPointAngle) - arrowWidth * Math.sin(endPointAngle);
-      const arrowPoint2Y = targetY - arrowLength * Math.sin(endPointAngle) + arrowWidth * Math.cos(endPointAngle);
+      // Ensure the path goes all the way to the marker for non-self-loops
+      let finalTargetX = targetX;
+      let finalTargetY = targetY;
       
-      // Use the edge's color or default to a color based on source node type
-      const edgeColor = edge.color || "#3b82f6";
+      if (edge.source !== edge.target) { // Not a self-loop
+        // Adjust the end point slightly to make room for the arrow marker
+        if (flowDirection === "top-to-bottom") {
+          // For vertical flow, pull back a bit on the y coordinate
+          finalTargetY = targetY - Math.max(1, edgeWidth * 0.5);
+        } else {
+          // For horizontal flow, pull back a bit on the x coordinate
+          finalTargetX = targetX - Math.max(1, edgeWidth * 0.5);
+        }
+      }
+      
+      // Now generate the path with the adjusted target coordinates
+      if (isSelfLoop) {
+        // Create a circular loop path for self-loops
+        loopSize = Math.max(sourceSize.width, sourceSize.height) * 0.8;
+        
+        if (flowDirection === "top-to-bottom") {
+          // Create loop from right side
+          controlPoint1X = sourceX + loopSize;
+          controlPoint1Y = sourceY - loopSize/2;
+          controlPoint2X = sourceX + loopSize;
+          controlPoint2Y = sourceY + loopSize/2;
+        } else {
+          // Create loop from bottom
+          controlPoint1X = sourceX - loopSize/2;
+          controlPoint1Y = sourceY + loopSize;
+          controlPoint2X = sourceX + loopSize/2;
+          controlPoint2Y = sourceY + loopSize;
+        }
+        
+        path = `M${sourceX},${sourceY} C${controlPoint1X},${controlPoint1Y} ${controlPoint2X},${controlPoint2Y} ${targetX},${targetY}`;
+      } else if (isBackEdge) {
+        // For loop/back edges, create a pronounced curve
+        // Use cubic bezier curve with two control points
+        const curveMagnitude = 0.8 + deviationScore * 1.5; // More curve for less frequent loops
+        
+        if (flowDirection === "top-to-bottom") {
+          // For vertical layout, create horizontal loop
+          const side = sourceX > targetX ? 1 : -1;
+          const xOffset = Math.min(distance * curveMagnitude, 180) * side;
+          
+          controlPoint1X = sourceX + xOffset * 0.7;
+          controlPoint1Y = sourceY + distance * 0.2;
+          controlPoint2X = targetX + xOffset;
+          controlPoint2Y = targetY - distance * 0.2;
+        } else {
+          // For horizontal layout, create vertical loop
+          const side = sourceY > targetY ? 1 : -1;
+          const yOffset = Math.min(distance * curveMagnitude, 180) * side;
+          
+          controlPoint1X = sourceX + distance * 0.2;
+          controlPoint1Y = sourceY + yOffset * 0.7;
+          controlPoint2X = targetX - distance * 0.2;
+          controlPoint2Y = targetY + yOffset;
+        }
+        
+        path = `M${sourceX},${sourceY} C${controlPoint1X},${controlPoint1Y} ${controlPoint2X},${controlPoint2Y} ${finalTargetX},${finalTargetY}`;
+      } else if (isDeviation) {
+        // For deviation paths, create a more pronounced curved path
+        // Use quadratic bezier with a steeper curve (45-70 degrees angle)
+        const curveMagnitude = 0.7 + deviationScore * 1.2; // Increased curve for deviation paths
+        
+        if (flowDirection === "top-to-bottom") {
+          // Side offset based on relative positions and increased angle
+          const sideOffset = (sourceX - targetX) * 0.5;
+          controlPoint1X = (sourceX + targetX) / 2 + sideOffset * 1.5;
+          controlPoint1Y = sourceY + distance * 0.35; // Less vertical offset to create steeper angle
+        } else {
+          // Side offset based on relative positions and increased angle
+          const sideOffset = (sourceY - targetY) * 0.5;
+          controlPoint1X = sourceX + distance * 0.35; // Less horizontal offset to create steeper angle
+          controlPoint1Y = (sourceY + targetY) / 2 + sideOffset * 1.5;
+        }
+        
+        path = `M${sourceX},${sourceY} Q${controlPoint1X},${controlPoint1Y} ${finalTargetX},${finalTargetY}`;
+      } else {
+        // Main path (smooth curve)
+        if (isStartEdge || isEndEdge) {
+          // Straighter path for start/end edges
+          path = `M${sourceX},${sourceY} L${finalTargetX},${finalTargetY}`;
+        } else {
+          // Subtle curve for main path
+          const midX = (sourceX + finalTargetX) / 2;
+          const midY = (sourceY + finalTargetY) / 2;
+          path = `M${sourceX},${sourceY} Q${midX},${midY} ${finalTargetX},${finalTargetY}`;
+        }
+      }
+      
+      // Use the edge's color or calculate based on type
+      let edgeColor;
+      if (edge.color) {
+        edgeColor = edge.color;
+      } else if (isSelfLoop) {
+        edgeColor = "#9333ea"; // Purple for self-loops
+      } else if (isBackEdge) {
+        edgeColor = "#ef4444"; // Red for loops
+      } else if (isDeviation) {
+        // Use a color gradient for deviations based on frequency
+        const deviationColor = deviationScore > 0.7 
+          ? "#f97316" // Orange for significant deviations
+          : deviationScore > 0.4 
+            ? "#fb923c" // Light orange for moderate deviations
+            : "#9ca3af"; // Gray for minor deviations
+        edgeColor = deviationColor;
+      } else {
+        // Main path - dark blue
+        edgeColor = "#2563eb";
+      }
+      
+      // Set dash array based on connection to start/end nodes
+      const dashArray = isStartEdge || isEndEdge ? "6,4" : "none";
       
       // Add edge to SVG
       edgesSvg += `
-        <path d="${edgePath}" stroke="${edgeColor}" stroke-width="${edgeWidth}" fill="none" 
-              opacity="${opacity}" class="process-edge" />
-        <polygon points="${targetX},${targetY} ${arrowPoint1X},${arrowPoint1Y} ${arrowPoint2X},${arrowPoint2Y}" 
-                fill="${edgeColor}" opacity="${opacity}" />
-        <text x="${(sourceX + targetX) / 2 + 5}" y="${(sourceY + targetY) / 2 - 5}" 
-              text-anchor="middle" font-size="10" fill="#374151" dy="-10">
-          <tspan x="${(sourceX + targetX) / 2}" dy="0">${edge.count}</tspan>
-        </text>
+        <path id="path-${edge.id}" d="${path}" stroke="${edgeColor}" stroke-width="${edgeWidth}" fill="none" 
+              opacity="0.8" stroke-dasharray="${dashArray}" stroke-linecap="round" 
+              class="process-edge" />
+      `;
+      
+      // Add arrowhead marker definition
+      const arrowId = `arrowhead-${edge.id}`;
+      // Reduce the scaling factor to make arrows smaller and proportional to edge width
+      const arrowSize = Math.max(2, edgeWidth * 0.8);
+      svgDefs += `
+        <marker id="${arrowId}" markerWidth="${arrowSize * 2}" markerHeight="${arrowSize * 2}" 
+                refX="${arrowSize * 1.8}" refY="${arrowSize}" orient="auto">
+          <polygon points="0 0, ${arrowSize * 2} ${arrowSize}, 0 ${arrowSize * 2}" 
+                   fill="${edgeColor}" stroke="none" />
+        </marker>
+      `;
+      
+      // Apply the marker to the path
+      edgesSvg = edgesSvg.replace(`id="path-${edge.id}"`, 
+                                `id="path-${edge.id}" marker-end="url(#${arrowId})"`);
+      
+      // Add animated dot on the path for activity-to-activity paths
+      if (isActivityToActivity && !isBackEdge && !isSelfLoop) {
+        // Create animation for the dot
+        const dotRadius = Math.max(3, edgeWidth / 1.5); // Size the dot based on edge width
+        const dotColor = edgeColor;
+        const animationDuration = Math.max(5, 8 - (edge.count / maxEdgeCount) * 4); // Faster for more frequent paths
+        
+        // Add animated dot
+        edgesSvg += `
+          <circle r="${dotRadius}" fill="${dotColor}">
+            <animateMotion dur="${animationDuration}s" repeatCount="indefinite" path="${path}" />
+          </circle>
+        `;
+      } else if (isSelfLoop) {
+        // Add special animation for self-loops
+        const dotRadius = Math.max(3, edgeWidth / 1.5);
+        const dotColor = edgeColor;
+        // Self-loops should be faster
+        const animationDuration = Math.max(3, 5 - (edge.count / maxEdgeCount) * 2);
+        
+        edgesSvg += `
+          <circle r="${dotRadius}" fill="${dotColor}">
+            <animateMotion dur="${animationDuration}s" repeatCount="indefinite" path="${path}" />
+          </circle>
+        `;
+      }
+      
+      // Add count pill on the path - bigger and simpler
+      // Find a point along the path for the pill
+      let pillX, pillY;
+      
+      if (isSelfLoop) {
+        // For self-loops, place the pill at the top of the loop
+        if (flowDirection === "top-to-bottom") {
+          pillX = sourceX + loopSize;
+          pillY = sourceY;
+        } else {
+          pillX = sourceX;
+          pillY = sourceY + loopSize;
+        }
+      } else if (isBackEdge) {
+        // For cubic bezier, we find a point halfway
+        pillX = (sourceX + controlPoint1X + controlPoint2X + targetX) / 4;
+        pillY = (sourceY + controlPoint1Y + controlPoint2Y + targetY) / 4;
+      } else if (isDeviation) {
+        // For quadratic bezier
+        pillX = (sourceX + 2 * controlPoint1X + targetX) / 4;
+        pillY = (sourceY + 2 * controlPoint1Y + targetY) / 4;
+      } else {
+        // For straight lines, just use the midpoint
+        pillX = (sourceX + targetX) / 2;
+        pillY = (sourceY + targetY) / 2;
+      }
+      
+      // Add a pill-shaped count label - larger and just showing the number
+      const pillWidth = Math.min(45, 30 + String(edge.count).length * 7);
+      const pillHeight = 22;
+      
+      edgesSvg += `
+        <g transform="translate(${pillX - pillWidth/2}, ${pillY - pillHeight/2})">
+          <rect x="0" y="0" width="${pillWidth}" height="${pillHeight}" rx="11" 
+                fill="white" stroke="#cbd5e1" stroke-width="1" />
+          <text x="${pillWidth/2}" y="${pillHeight/2 + 1}" 
+                text-anchor="middle" dominant-baseline="middle" 
+                font-size="12" font-weight="500" fill="#334155">
+            ${edge.count}
+          </text>
+        </g>
       `;
     });
+    
+    // Close defs
+    svgDefs += `</defs>`;
     
     // Draw nodes
     let nodesSvg = "";
     map.nodes.forEach(node => {
       if (node.x === undefined || node.y === undefined) return;
       
-      const radius = calculateNodeRadius(node.count, maxNodeCount);
-      const nodeColor = node.color || NODE_COLORS[node.type];
+      const { width, height } = calculateNodeSize(node, maxNodeCount);
       
-      // Label placement based on flow direction
-      let labelX, labelY;
-      
-      if (flowDirection === "top-to-bottom") {
-        labelX = node.x + radius + 10;
-        labelY = node.y;
+      // Determine node color based on type (for border color)
+      let nodeBorderColor;
+      if (node.type === 'start') {
+        nodeBorderColor = "#84cc16"; // Green
+      } else if (node.type === 'end') {
+        nodeBorderColor = "#ef4444"; // Red
       } else {
-        labelX = node.x;
-        labelY = node.y + radius + 15;
+        // For regular activities, get color from activity colors or use default blue
+        const activityInfo = activityColors.find(a => a.activity === node.label);
+        nodeBorderColor = activityInfo?.color || "#60a5fa";
       }
       
-      const activityInfo = activityColors.find(a => a.activity === node.label);
-      const nodeLabel = node.type === 'activity' && activityInfo 
-        ? activityInfo.abbreviation 
-        : node.type === 'activity' 
-          ? node.label.substring(0, 3) 
-          : node.label.substring(0, 1);
+      // Node label with proper text wrapping if needed
+      let displayLabel;
+      if (node.type === 'start') {
+        displayLabel = "Start";
+      } else if (node.type === 'end') {
+        displayLabel = "End";
+      } else {
+        displayLabel = node.label;
+      }
       
+      // Create a card-like appearance for the node - simplified design
       nodesSvg += `
-        <g class="process-node" transform="translate(${node.x},${node.y})">
-          <circle cx="0" cy="0" r="${radius}" fill="${nodeColor}" opacity="0.8" stroke="#ffffff" stroke-width="1" />
-          <text x="0" y="0" text-anchor="middle" dominant-baseline="middle" 
-                font-size="${node.type === 'activity' ? '10' : '8'}" fill="white" font-weight="bold">
-            ${nodeLabel}
+        <g class="process-node" transform="translate(${node.x - width/2},${node.y - height/2})">
+          <!-- Node card background -->
+          <rect x="0" y="0" width="${width}" height="${height}" rx="4" 
+                fill="white" stroke="${nodeBorderColor}" stroke-width="2" filter="url(#card-shadow)" />
+          
+          <!-- Node label -->
+          <text x="${width/2}" y="${height/2 - 5}" 
+                text-anchor="middle" dominant-baseline="middle" 
+                font-size="13" font-weight="500" fill="#334155">
+            ${displayLabel}
+          </text>
+          
+          <!-- Count inside the node -->
+          <text x="${width/2}" y="${height/2 + 15}" 
+                text-anchor="middle" font-size="12" fill="#64748b">
+            ${node.count} ${countType === 'event' ? 'events' : 'cases'}
           </text>
         </g>
-        <text x="${labelX}" y="${labelY}" 
-              text-anchor="${flowDirection === "top-to-bottom" ? "start" : "middle"}" 
-              dominant-baseline="middle" font-size="12" fill="#374151" font-weight="${node.type === 'activity' ? 'normal' : 'bold'}">
-          ${node.label}
-          <tspan x="${labelX}" dy="14" font-size="10" fill="#6b7280">${node.count}</tspan>
-        </text>
       `;
     });
     
     return `
       <svg width="${svgWidth}" height="${svgHeight}" viewBox="0 0 ${svgWidth} ${svgHeight}" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <filter id="drop-shadow" x="-50%" y="-50%" width="200%" height="200%">
-            <feDropShadow dx="1" dy="1" stdDeviation="2" flood-opacity="0.2" />
-          </filter>
-        </defs>
-        <g transform="scale(${zoom}) translate(${svgWidth * 0.1 / zoom}, ${svgHeight * 0.1 / zoom})">
+        ${svgDefs}
+        <g transform="scale(${zoom}) translate(${(svgWidth * 0.1 / zoom) + panOffset.x}, ${(svgHeight * 0.1 / zoom) + panOffset.y})">
           <rect x="0" y="0" width="${svgWidth * 0.8 / zoom}" height="${svgHeight * 0.8 / zoom}" fill="transparent" />
           ${edgesSvg}
           ${nodesSvg}
@@ -300,8 +917,8 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
     `;
   };
   
-  // Position nodes using topological sort
-  const positionNodesTopological = (map: ProcessMapType, direction: FlowDirection): ProcessMapType => {
+  // Position nodes using topological sort and frequency-based layout
+  const positionNodesTopological = (map: ExtendedProcessMap, direction: FlowDirection): ExtendedProcessMap => {
     const { nodes, edges } = map;
     const nodesClone = structuredClone(nodes);
     
@@ -360,8 +977,20 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
       }
     });
     
+    // Identify loops in the process (edges that go backwards in the topological ordering)
+    const backEdges: ExtendedProcessEdge[] = [];
+    edges.forEach(edge => {
+      const sourceLevel = topologicalLevels[edge.source] || 0;
+      const targetLevel = topologicalLevels[edge.target] || 0;
+      
+      // If target is at the same level or earlier in the topological sort
+      if (targetLevel <= sourceLevel) {
+        backEdges.push(edge);
+      }
+    });
+    
     // Group nodes by their topological level
-    const nodesByLevel: Record<number, ProcessNode[]> = {};
+    const nodesByLevel: Record<number, ExtendedProcessNode[]> = {};
     nodesClone.forEach(node => {
       const level = node.topologicalLevel !== undefined ? node.topologicalLevel : 0;
       if (!nodesByLevel[level]) {
@@ -375,10 +1004,122 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
       ? Math.max(...Object.keys(nodesByLevel).map(k => parseInt(k)))
       : 0;
     
-    // Position nodes based on their topological levels
+    // Find the main path (highest frequency path) through the process
+    // Get all paths from start to end
+    type Path = {
+      nodes: string[];
+      totalCount: number;
+    };
+    
+    const findPaths = (currentNode: string, endNode: string, currentPath: string[] = [], pathsFound: Path[] = []): Path[] => {
+      // Add current node to path
+      currentPath = [...currentPath, currentNode];
+      
+      // If we reached the end node, we found a path
+      if (currentNode === endNode) {
+        // Calculate total count for this path (use the minimum edge count along the path)
+        let minCount = Infinity;
+        for (let i = 0; i < currentPath.length - 1; i++) {
+          const edge = edges.find(e => e.source === currentPath[i] && e.target === currentPath[i + 1]);
+          if (edge && edge.count < minCount) {
+            minCount = edge.count;
+          }
+        }
+        
+        pathsFound.push({
+          nodes: [...currentPath],
+          totalCount: minCount === Infinity ? 0 : minCount
+        });
+        return pathsFound;
+      }
+      
+      // Explore neighbors
+      const neighbors = adjacencyList[currentNode] || [];
+      for (const neighbor of neighbors) {
+        // Avoid cycles in the path
+        if (!currentPath.includes(neighbor)) {
+          findPaths(neighbor, endNode, currentPath, pathsFound);
+        }
+      }
+      
+      return pathsFound;
+    };
+    
+    const allPaths = findPaths(startNode.id, endNode.id);
+    // Sort paths by frequency (highest first)
+    allPaths.sort((a, b) => b.totalCount - a.totalCount);
+    
+    // The main path is the highest frequency path
+    const mainPath = allPaths.length > 0 ? allPaths[0].nodes : [];
+    
+    // Mark edges as main path or deviation
+    const edgesWithInfo = edges.map(edge => {
+      // Check if edge is on the main path
+      const isOnMainPath = mainPath.includes(edge.source) && 
+                          mainPath.includes(edge.target) && 
+                          mainPath.indexOf(edge.target) === mainPath.indexOf(edge.source) + 1;
+      
+      // Check if edge is a back edge (loop)
+      const isBackEdge = backEdges.some(be => be.id === edge.id);
+      
+      // Calculate deviation score (how far from the main frequency)
+      const highestFreqEdge = edges.reduce((max, e) => e.count > max.count ? e : max, edges[0]);
+      const deviationScore = highestFreqEdge.count > 0 ? 1 - (edge.count / highestFreqEdge.count) : 0;
+      
+      return {
+        ...edge,
+        isDeviation: !isOnMainPath && !isBackEdge,
+        isBackEdge,
+        deviationScore
+      };
+    });
+    
+    // Calculate offsets for activities based on their relationship to the main path
+    const calculateHorizontalOffset = (node: ExtendedProcessNode, nodesAtLevel: ExtendedProcessNode[]): number => {
+      if (node.type === 'start' || node.type === 'end') {
+        return 0; // Start and end nodes stay centered
+      }
+      
+      // Check if node is on the main path
+      const isOnMainPath = mainPath.includes(node.id);
+      
+      if (isOnMainPath) {
+        return 0; // Main path nodes stay centered
+      }
+      
+      // Calculate direction and magnitude of offset based on frequency and position
+      // Less frequent nodes move further from center
+      const maxFrequency = Math.max(...nodesAtLevel.map(n => n.count));
+      const frequencyRatio = node.count / maxFrequency;
+      
+      // Sort nodes at this level by frequency to determine left/right placement
+      const sortedNodes = [...nodesAtLevel]
+        .filter(n => !mainPath.includes(n.id)) // Only consider non-main-path nodes for sorting
+        .sort((a, b) => b.count - a.count);
+      
+      const nodeIndex = sortedNodes.indexOf(node);
+      
+      // Calculate offset magnitude - with larger offsets for more pronounced deviation angles
+      const offsetMagnitude = 2.5 + (1 - frequencyRatio) * 3; // Increased baseline offset
+      
+      // Place alternating nodes to left and right
+      const side = nodeIndex % 2 === 0 ? 1 : -1;
+      
+      // Scale offset by node index to spread nodes out
+      const indexScale = 1 + (nodeIndex / Math.max(sortedNodes.length, 1) * 0.5);
+      
+      return side * offsetMagnitude * indexScale;
+    };
+    
+    // Position nodes based on their topological levels and frequency
+    // Add more spacing between levels - 1.5x card height (approx 60px)
+    // Base spacing calculation
+    const nodeHeight = 40; // Base node height
+    const levelSpacingMultiplier = 2.2; // Increased from default for more spacing (1.5x card height + extra for counts)
+    
     const levelSpacing = direction === "top-to-bottom" 
-      ? dimensions.height * 0.7 / (maxLevel + 1) 
-      : dimensions.width * 0.7 / (maxLevel + 1);
+      ? dimensions.height * 0.6 / (maxLevel + 1) + nodeHeight * levelSpacingMultiplier
+      : dimensions.width * 0.6 / (maxLevel + 1) + nodeHeight * levelSpacingMultiplier;
     
     Object.entries(nodesByLevel).forEach(([levelStr, levelNodes]) => {
       const level = parseInt(levelStr);
@@ -387,19 +1128,33 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
       if (direction === "top-to-bottom") {
         // For top-to-bottom layout
         const centerX = dimensions.width * 0.4;
-        const yPosition = level * levelSpacing + 50;
+        const yPosition = level * levelSpacing + 100; // More vertical spacing
         
-        levelNodes.forEach((node, index) => {
-          const xSpacing = dimensions.width * 0.6 / (nodesCount + 1);
-          const xPosition = centerX + (index - (nodesCount - 1) / 2) * xSpacing;
+        // First position main path nodes in the center
+        const mainPathNodesAtLevel = levelNodes.filter(node => mainPath.includes(node.id));
+        mainPathNodesAtLevel.forEach(node => {
+          node.x = centerX;
+          node.y = yPosition;
+        });
+        
+        // Then position non-main-path nodes with offsets
+        const otherNodesAtLevel = levelNodes.filter(node => !mainPath.includes(node.id));
+        otherNodesAtLevel.forEach((node, index) => {
+          const xSpacing = dimensions.width * 0.6 / Math.max(nodesCount, 4); // Ensure minimum spacing
+          
+          // Calculate horizontal offset based on frequency and path relationship
+          const horizontalOffset = calculateHorizontalOffset(node, levelNodes) * xSpacing;
+          
+          // Apply the offset to position
+          const xPosition = centerX + horizontalOffset;
           
           // Special case for start and end nodes
           if (node.type === 'start') {
             node.x = centerX;
-            node.y = 50;
+            node.y = 100;
           } else if (node.type === 'end') {
             node.x = centerX;
-            node.y = (maxLevel + 1) * levelSpacing + 50;
+            node.y = (maxLevel + 1) * levelSpacing + 100;
           } else {
             node.x = xPosition;
             node.y = yPosition;
@@ -408,18 +1163,32 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
       } else {
         // For left-to-right layout
         const centerY = dimensions.height * 0.4;
-        const xPosition = level * levelSpacing + 50;
+        const xPosition = level * levelSpacing + 100; // More horizontal spacing
         
-        levelNodes.forEach((node, index) => {
-          const ySpacing = dimensions.height * 0.6 / (nodesCount + 1);
-          const yPosition = centerY + (index - (nodesCount - 1) / 2) * ySpacing;
+        // First position main path nodes in the center
+        const mainPathNodesAtLevel = levelNodes.filter(node => mainPath.includes(node.id));
+        mainPathNodesAtLevel.forEach(node => {
+          node.x = xPosition;
+          node.y = centerY;
+        });
+        
+        // Then position non-main-path nodes with offsets
+        const otherNodesAtLevel = levelNodes.filter(node => !mainPath.includes(node.id));
+        otherNodesAtLevel.forEach((node, index) => {
+          const ySpacing = dimensions.height * 0.6 / Math.max(nodesCount, 4); // Ensure minimum spacing
+          
+          // Calculate vertical offset based on frequency and path relationship
+          const verticalOffset = calculateHorizontalOffset(node, levelNodes) * ySpacing;
+          
+          // Apply the offset to position
+          const yPosition = centerY + verticalOffset;
           
           // Special case for start and end nodes
           if (node.type === 'start') {
-            node.x = 50;
+            node.x = 100;
             node.y = centerY;
           } else if (node.type === 'end') {
-            node.x = (maxLevel + 1) * levelSpacing + 50;
+            node.x = (maxLevel + 1) * levelSpacing + 100;
             node.y = centerY;
           } else {
             node.x = xPosition;
@@ -429,8 +1198,25 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
       }
     });
     
-    return { nodes: nodesClone, edges };
+    return { 
+      nodes: nodesClone, 
+      edges: edgesWithInfo
+    };
   };
+  
+  // Update when countType changes to recalculate the max threshold
+  useEffect(() => {
+    if (originalMap) {
+      // Recalculate max path count based on the current count type
+      const maxCount = Math.max(...originalMap.edges.map(edge => 
+        countType === 'event' ? edge.eventCount : edge.caseCount
+      ));
+      setMaxPathCount(maxCount);
+      
+      // Reset threshold to 0 when switching count type
+      setPathThreshold(0);
+    }
+  }, [countType, originalMap]);
   
   // Update dimensions on window resize
   useEffect(() => {
@@ -462,9 +1248,10 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
     setZoom(prev => Math.max(prev - 0.2, 0.5));
   };
   
-  // Reset zoom
+  // Reset zoom and pan
   const handleReset = () => {
     setZoom(1);
+    resetPan();
   };
   
   // Handle direction change
@@ -481,7 +1268,8 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
     
     const link = document.createElement("a");
     link.href = url;
-    link.download = "process_map.svg";
+    const countTypeStr = countType === 'event' ? 'event_count' : 'case_count';
+    link.download = `process_map_${countTypeStr}.svg`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -529,8 +1317,75 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
     
     return originalMap.nodes
       .filter(node => node.type === 'activity')
-      .sort((a, b) => b.count - a.count);
-  }, [originalMap]);
+      .sort((a, b) => {
+        // Sort by the current count type
+        const aCount = countType === 'event' ? a.eventCount : a.caseCount;
+        const bCount = countType === 'event' ? b.eventCount : b.caseCount;
+        return bCount - aCount;
+      });
+  }, [originalMap, countType]);
+  
+  // Handle count type change
+  const handleCountTypeChange = (value: string) => {
+    setCountType(value as CountType);
+  };
+  
+  // Center the map
+  const centerMap = () => {
+    setPanOffset({ x: 0, y: 0 });
+  };
+  
+  // Toggle cluster selection
+  const toggleCluster = (clusterId: number) => {
+    setSelectedClusters(prev => 
+      prev.includes(clusterId)
+        ? prev.filter(id => id !== clusterId)
+        : [...prev, clusterId]
+    );
+  };
+  
+  // Select all clusters
+  const selectAllClusters = () => {
+    const allClusterIds = clusters.map(c => c.id);
+    setSelectedClusters(allClusterIds);
+  };
+  
+  // Clear all clusters
+  const clearAllClusters = () => {
+    setSelectedClusters([]);
+  };
+  
+  // Handle number of clusters change
+  const handleNumClustersChange = (value: number[]) => {
+    setNumClusters(value[0]);
+  };
+  
+  // Render variant path badges (similar to VariantClusters component)
+  const renderVariantPath = (variantId: number) => {
+    const variant = variants.find(v => v.id === variantId);
+    if (!variant) return null;
+    
+    return (
+      <div className="flex flex-wrap gap-1">
+        {variant.path.map((activity, index) => {
+          const activityInfo = activityColors.find(ac => ac.activity === activity);
+          return (
+            <Badge
+              key={`${variantId}-${index}`}
+              className="h-4 px-1"
+              style={{ 
+                backgroundColor: activityInfo?.color || "#888",
+                color: "white" 
+              }}
+              title={activity}
+            >
+              {activityInfo?.abbreviation || activity.substring(0, 3)}
+            </Badge>
+          );
+        })}
+      </div>
+    );
+  };
   
   return (
     <Card className="flex-1 shadow-md overflow-hidden animate-fade-in">
@@ -543,6 +1398,29 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
             </CardDescription>
           </div>
           <div className="flex gap-2 items-center">
+            {/* Count Type Selector */}
+            <Select
+              value={countType}
+              onValueChange={handleCountTypeChange}
+            >
+              <SelectTrigger className="w-[140px]">
+                <div className="flex items-center gap-2">
+                  <BarChart className="h-4 w-4" />
+                  <span>{countType === 'event' ? 'Event Count' : 'Case Count'}</span>
+                </div>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="event" className="flex items-center gap-2">
+                  <BarChart className="h-4 w-4" />
+                  <span>Event Count</span>
+                </SelectItem>
+                <SelectItem value="case" className="flex items-center gap-2">
+                  <BarChart className="h-4 w-4" />
+                  <span>Case Count</span>
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            
             {/* Variant Filter */}
             <Popover>
               <PopoverTrigger asChild>
@@ -575,21 +1453,70 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
                           Variant {variant.id} ({variant.count} cases)
                         </Label>
                         <div className="flex flex-wrap gap-1 mt-1">
-                          {variant.path.map((activity, index) => {
-                            const activityInfo = activityColors.find(ac => ac.activity === activity);
-                            return (
-                              <Badge
-                                key={`${variant.id}-${index}`}
-                                className="h-4 px-1"
-                                style={{ 
-                                  backgroundColor: activityInfo?.color || "#888",
-                                  color: "white" 
-                                }}
-                              >
-                                {activityInfo?.abbreviation || activity.substring(0, 3)}
-                              </Badge>
-                            );
-                          })}
+                          {renderVariantPath(variant.id)}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
+            
+            {/* Cluster Filter */}
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button variant="outline" size="sm" className="gap-1.5" title="Filter by variant clusters">
+                  <GroupIcon className="h-4 w-4" />
+                  <span>Clusters</span>
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="w-80 p-4">
+                <h3 className="font-medium mb-2">Variant Cluster Filter</h3>
+                <p className="text-xs text-muted-foreground mb-3">
+                  Filter the process map by groups of similar variants. Selecting a cluster includes all variants within it.
+                </p>
+                <div className="flex justify-between mb-2">
+                  <Button variant="outline" size="sm" onClick={selectAllClusters}>All</Button>
+                  <Button variant="outline" size="sm" onClick={clearAllClusters}>None</Button>
+                </div>
+                <div className="mb-4 space-y-2">
+                  <h4 className="text-sm">Number of Clusters: {numClusters}</h4>
+                  <Slider
+                    value={[numClusters]}
+                    max={15}
+                    min={2}
+                    step={1}
+                    onValueChange={handleNumClustersChange}
+                  />
+                </div>
+                <Separator className="my-3" />
+                <div className="max-h-[300px] overflow-y-auto space-y-2 pr-2">
+                  {clusters.map((cluster) => (
+                    <div key={cluster.id} className="flex items-start gap-2">
+                      <Checkbox 
+                        id={`cluster-${cluster.id}`}
+                        checked={selectedClusters.includes(cluster.id)}
+                        onCheckedChange={() => toggleCluster(cluster.id)}
+                      />
+                      <div className="flex flex-col">
+                        <Label 
+                          htmlFor={`cluster-${cluster.id}`}
+                          className="text-sm font-medium leading-none cursor-pointer"
+                        >
+                          Cluster {cluster.id} ({cluster.count} cases, {cluster.percentage.toFixed(1)}%)
+                        </Label>
+                        <div className="mt-1 space-y-1">
+                          {cluster.variants.slice(0, 2).map(variantId => (
+                            <div key={variantId} className="flex items-center gap-1 text-xs">
+                              <span className="text-muted-foreground">V{variantId}:</span>
+                              {renderVariantPath(variantId)}
+                            </div>
+                          ))}
+                          {cluster.variants.length > 2 && (
+                            <div className="text-xs text-muted-foreground">
+                              + {cluster.variants.length - 2} more variants
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -663,7 +1590,7 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
                     <span>Max: {maxPathCount}</span>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Only show paths with at least {pathThreshold} cases
+                    Only show paths with {pathThreshold} or more {countType === 'event' ? 'events' : 'cases'}
                   </p>
                 </div>
               </PopoverContent>
@@ -690,16 +1617,16 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
             </Select>
             
             {/* Zoom Controls */}
-            <Button variant="outline" size="icon" onClick={handleZoomOut}>
+            <Button variant="outline" size="icon" onClick={handleZoomOut} title="Zoom out">
               <ZoomOutIcon className="h-4 w-4" />
             </Button>
-            <Button variant="outline" size="icon" onClick={handleZoomIn}>
+            <Button variant="outline" size="icon" onClick={handleZoomIn} title="Zoom in">
               <ZoomInIcon className="h-4 w-4" />
             </Button>
-            <Button variant="outline" size="icon" onClick={handleReset}>
+            <Button variant="outline" size="icon" onClick={handleReset} title="Reset view">
               <RefreshCwIcon className="h-4 w-4" />
             </Button>
-            <Button variant="outline" size="icon" onClick={downloadSvg}>
+            <Button variant="outline" size="icon" onClick={downloadSvg} title="Download SVG">
               <DownloadIcon className="h-4 w-4" />
             </Button>
           </div>
@@ -709,6 +1636,12 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
         <div 
           id="process-map-container"
           className="w-full h-[calc(100vh-13rem)] overflow-hidden flex items-center justify-center"
+          style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
+          onMouseDown={handleMouseDown}
+          onMouseMove={handleMouseMove}
+          onMouseUp={handleMouseUp}
+          onMouseLeave={handleMouseLeave}
+          title="Click and drag to pan the process map"
         >
           {loading ? (
             <div className="flex flex-col items-center justify-center h-full">
@@ -733,7 +1666,10 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
               </Button>
             </div>
           ) : (
-            <div className="w-full h-full overflow-auto" dangerouslySetInnerHTML={{ __html: svgContent }} />
+            <div 
+              className="w-full h-full overflow-hidden" 
+              dangerouslySetInnerHTML={{ __html: svgContent }}
+            />
           )}
         </div>
       </CardContent>

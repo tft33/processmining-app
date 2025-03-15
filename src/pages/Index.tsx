@@ -1,4 +1,3 @@
-
 import React, { useState } from "react";
 import MainLayout from "@/layouts/MainLayout";
 import Upload from "@/components/Upload";
@@ -8,7 +7,6 @@ import EventLog from "@/components/EventLog";
 import Variants from "@/components/Variants";
 import VariantClusters from "@/components/VariantClusters";
 import { EventLogEntry, ViewMode } from "@/types";
-import Navbar from "@/components/Navbar";
 import { toast } from "sonner";
 
 const Index = () => {
@@ -55,21 +53,21 @@ const Index = () => {
     toast.success("CSV file downloaded successfully!");
   };
   
+  const navbarProps = eventLog.length > 0 ? {
+    viewMode,
+    setViewMode,
+    hasData: true,
+    onDownloadCSV: handleDownloadCSV
+  } : undefined;
+  
   return (
-    <MainLayout>
+    <MainLayout navbarProps={navbarProps}>
       {eventLog.length === 0 ? (
         <div className="flex flex-col items-center justify-center min-h-[80vh]">
           <Upload onDataLoaded={handleDataLoaded} />
         </div>
       ) : (
         <div className="space-y-6">
-          <Navbar 
-            viewMode={viewMode} 
-            setViewMode={setViewMode} 
-            hasData={true}
-            onDownloadCSV={handleDownloadCSV}
-          />
-          
           {viewMode === "process-map" && <ProcessMap eventLog={eventLog} />}
           {viewMode === "metrics" && <Metrics eventLog={eventLog} />}
           {viewMode === "event-log" && <EventLog eventLog={eventLog} />}
