@@ -16,6 +16,8 @@ export interface ProcessNode {
   x?: number;
   y?: number;
   color?: string;
+  abbreviation?: string;
+  topologicalLevel?: number;
 }
 
 export interface ProcessEdge {
@@ -25,6 +27,7 @@ export interface ProcessEdge {
   count: number;
   label?: string;
   color?: string;
+  variantIds?: number[];
 }
 
 export interface ProcessMap {
@@ -44,6 +47,20 @@ export interface Metrics {
   endActivities: Record<string, number>;
   reworkActivities: Record<string, number>;
   reworkPercentage: number;
+  caseDurations: CaseDuration[];
+  controlLimits: ControlLimits;
+}
+
+export interface ControlLimits {
+  mean: number;
+  ucl: number;
+  lcl: number;
+}
+
+export interface CaseDuration {
+  caseId: string;
+  duration: number;
+  index: number;
 }
 
 export interface Variant {
@@ -52,6 +69,8 @@ export interface Variant {
   count: number;
   percentage: number;
   color?: string;
+  avgDuration?: number;
+  stdDevDuration?: number;
 }
 
 export interface CaseDetails {
@@ -70,4 +89,18 @@ export interface ColumnMapping {
   label?: string; // Custom label for other columns
 }
 
-export type ViewMode = 'process-map' | 'metrics' | 'event-log' | 'variants';
+export interface VariantCluster {
+  id: number;
+  variants: number[];
+  count: number;
+  percentage: number;
+  centroids?: string[];
+}
+
+export interface ActivityColor {
+  activity: string;
+  color: string;
+  abbreviation: string;
+}
+
+export type ViewMode = 'process-map' | 'metrics' | 'event-log' | 'variants' | 'variant-clusters';

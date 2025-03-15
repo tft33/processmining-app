@@ -1,12 +1,13 @@
 
 import React, { useEffect, useState } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from "recharts";
-import { Metrics as MetricsType } from "@/types";
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend, LineChart, Line, ReferenceLine } from "recharts";
+import { Metrics as MetricsType, CaseDuration } from "@/types";
 import { calculateMetrics, formatDuration } from "@/utils/processData";
 import { EventLogEntry } from "@/types";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { AlertCircleIcon, ClockIcon, FileTextIcon, UserIcon, ChevronRightIcon, ActivityIcon, CheckCircleIcon, RepeatIcon } from "lucide-react";
+import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
+import { AlertCircleIcon, ClockIcon, FileTextIcon, UserIcon, ChevronRightIcon, ActivityIcon, CheckCircleIcon, RepeatIcon, BarChart3Icon } from "lucide-react";
 
 interface MetricsProps {
   eventLog: EventLogEntry[];
@@ -143,6 +144,65 @@ const Metrics: React.FC<MetricsProps> = ({ eventLog }) => {
           </CardContent>
         </Card>
       </div>
+      
+      {/* Case Duration Control Chart */}
+      <Card className="md:col-span-12 shadow-md">
+        <CardHeader>
+          <CardTitle>Case Duration Control Chart</CardTitle>
+          <CardDescription>Statistical process control chart for case durations</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="h-[300px]">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart
+                data={metrics.caseDurations}
+                margin={{
+                  top: 20,
+                  right: 30,
+                  left: 20,
+                  bottom: 30,
+                }}
+              >
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="index" label={{ value: 'Case Index', position: 'insideBottomRight', offset: 0 }} />
+                <YAxis label={{ value: 'Duration (days)', angle: -90, position: 'insideLeft' }} />
+                <Tooltip
+                  formatter={(value) => [formatDuration(value as number), "Duration"]}
+                  labelFormatter={(label) => `Case ${label}`}
+                />
+                <ReferenceLine y={metrics.controlLimits.mean} stroke="#8884d8" strokeDasharray="3 3" label="Mean" />
+                <ReferenceLine y={metrics.controlLimits.ucl} stroke="#ff7300" strokeDasharray="3 3" label="UCL" />
+                {metrics.controlLimits.lcl > 0 && (
+                  <ReferenceLine y={metrics.controlLimits.lcl} stroke="#ff7300" strokeDasharray="3 3" label="LCL" />
+                )}
+                <Line 
+                  type="monotone" 
+                  dataKey="duration" 
+                  stroke="#8884d8" 
+                  dot={{ r: 2 }} 
+                  activeDot={{ r: 5 }}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="flex flex-wrap gap-4 justify-center mt-4 text-sm text-muted-foreground">
+            <div className="flex items-center gap-2">
+              <div className="w-3 h-0.5 bg-[#8884d8]"></div>
+              <span>Mean: {formatDuration(metrics.controlLimits.mean)}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="w-3 h-0.5 bg-[#ff7300]"></div>
+              <span>UCL: {formatDuration(metrics.controlLimits.ucl)}</span>
+            </div>
+            {metrics.controlLimits.lcl > 0 && (
+              <div className="flex items-center gap-2">
+                <div className="w-3 h-0.5 bg-[#ff7300]"></div>
+                <span>LCL: {formatDuration(metrics.controlLimits.lcl)}</span>
+              </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
       
       {/* Activities chart */}
       <Card className="md:col-span-8 shadow-md">

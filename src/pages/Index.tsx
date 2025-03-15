@@ -6,6 +6,7 @@ import ProcessMap from "@/components/ProcessMap";
 import Metrics from "@/components/Metrics";
 import EventLog from "@/components/EventLog";
 import Variants from "@/components/Variants";
+import VariantClusters from "@/components/VariantClusters";
 import { EventLogEntry, ViewMode } from "@/types";
 import Navbar from "@/components/Navbar";
 import { toast } from "sonner";
@@ -73,6 +74,7 @@ const Index = () => {
           {viewMode === "metrics" && <Metrics eventLog={eventLog} />}
           {viewMode === "event-log" && <EventLog eventLog={eventLog} />}
           {viewMode === "variants" && <Variants eventLog={eventLog} />}
+          {viewMode === "variant-clusters" && <VariantClusters eventLog={eventLog} />}
         </div>
       )}
     </MainLayout>
