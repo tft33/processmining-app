@@ -1,7 +1,7 @@
 
 import React from "react";
 import { Button } from "@/components/ui/button";
-import { DownloadIcon, UploadIcon, FileIcon, BarChart3, ListFilter, HelpCircle } from "lucide-react";
+import { DownloadIcon, UploadIcon, FileIcon, BarChart3, ListFilter, HelpCircle, GitBranchIcon } from "lucide-react";
 import { ViewMode } from "@/types";
 
 interface NavbarProps {
@@ -67,6 +67,16 @@ const Navbar: React.FC<NavbarProps> = ({
             >
               <FileIcon className="w-4 h-4" />
               <span className="hidden sm:inline">Variants</span>
+            </Button>
+            
+            <Button 
+              variant={viewMode === "variant-clusters" ? "default" : "ghost"} 
+              size="sm"
+              onClick={() => setViewMode("variant-clusters")}
+              className="flex items-center gap-1"
+            >
+              <GitBranchIcon className="w-4 h-4" />
+              <span className="hidden sm:inline">Clusters</span>
             </Button>
           </nav>
         )}

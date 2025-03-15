@@ -13,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { Badge } from "@/components/ui/badge";
-import { CloudDownloadIcon, InfoIcon } from "lucide-react";
+import { CloudDownload, Info } from "lucide-react";
 import { toast } from "sonner";
 
 interface VariantClustersProps {
@@ -133,7 +133,7 @@ const VariantClusters: React.FC<VariantClustersProps> = ({ eventLog }) => {
             onClick={downloadClusterCSV}
             className="flex items-center gap-2"
           >
-            <CloudDownloadIcon className="h-4 w-4" />
+            <CloudDownload className="h-4 w-4" />
             Export Clusters
           </Button>
         </div>
@@ -211,7 +211,7 @@ const VariantClusters: React.FC<VariantClustersProps> = ({ eventLog }) => {
         
         {clusters.length === 0 && (
           <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
-            <InfoIcon className="h-12 w-12 mb-2 opacity-20" />
+            <Info className="h-12 w-12 mb-2 opacity-20" />
             <p>No clusters found in the event log.</p>
           </div>
         )}
