@@ -1,4 +1,3 @@
-
 import { 
   EventLogEntry, 
   ProcessMap, 
@@ -7,7 +6,9 @@ import {
   Metrics,
   Variant,
   CaseDetails,
-  ColumnMapping
+  ColumnMapping,
+  ActivityColor,
+  VariantCluster
 } from "@/types";
 
 // Parse CSV file into event log entries with column mapping
@@ -149,7 +150,7 @@ export const parseCSV = (csvText: string, columnMappings?: ColumnMapping[]): Eve
 };
 
 // Generate process map from event log
-export const generateProcessMap = (eventLog: EventLogEntry[]): ProcessMap => {
+export const generateProcessMap = (eventLog: EventLogEntry[], variants?: Variant[]): ProcessMap => {
   const nodes: Record<string, ProcessNode> = {};
   const edges: Record<string, ProcessEdge> = {};
   const caseActivities: Record<string, string[]> = {};
@@ -240,6 +241,50 @@ export const generateProcessMap = (eventLog: EventLogEntry[]): ProcessMap => {
     }
     edges[endEdgeId].count++;
   });
+
+  // Add variant information to edges if provided
+  if (variants && variants.length > 0) {
+    // Create a map of variant IDs for quick lookup
+    const variantIdMap = new Map<string, number[]>();
+    
+    variants.forEach(variant => {
+      const path = variant.path;
+      
+      // Add connections from start to first activity and between activities
+      for (let i = 0; i < path.length - 1; i++) {
+        const source = i === 0 ? "start" : path[i];
+        const target = path[i];
+        const edgeId = `${source}-${target}`;
+        
+        if (!variantIdMap.has(edgeId)) {
+          variantIdMap.set(edgeId, []);
+        }
+        variantIdMap.get(edgeId)?.push(variant.id);
+        
+        // Add regular activity connections
+        if (i < path.length - 1) {
+          const activityEdgeId = `${path[i]}-${path[i + 1]}`;
+          if (!variantIdMap.has(activityEdgeId)) {
+            variantIdMap.set(activityEdgeId, []);
+          }
+          variantIdMap.get(activityEdgeId)?.push(variant.id);
+        }
+      }
+      
+      // Add connection from last activity to end
+      const lastActivity = path[path.length - 1];
+      const endEdgeId = `${lastActivity}-end`;
+      if (!variantIdMap.has(endEdgeId)) {
+        variantIdMap.set(endEdgeId, []);
+      }
+      variantIdMap.get(endEdgeId)?.push(variant.id);
+    });
+    
+    // Add variant IDs to edges
+    Object.values(edges).forEach(edge => {
+      edge.variantIds = variantIdMap.get(edge.id) || [];
+    });
+  }
   
   return {
     nodes: Object.values(nodes),
@@ -318,10 +363,10 @@ export const calculateMetrics = (eventLog: EventLogEntry[]): Metrics => {
     }
   });
   
-  // Calculate case durations
-  const caseDurations: number[] = [];
+  // Calculate case durations and prepare for control chart
+  const caseDurations: { caseId: string; duration: number; index: number }[] = [];
   
-  Object.values(caseEvents).forEach(events => {
+  Object.entries(caseEvents).forEach(([caseId, events], index) => {
     events.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
     
     if (events.length === 0) return;
@@ -344,15 +389,21 @@ export const calculateMetrics = (eventLog: EventLogEntry[]): Metrics => {
     const startTime = new Date(events[0].timestamp).getTime();
     const endTime = new Date(events[events.length - 1].timestamp).getTime();
     const duration = (endTime - startTime) / (1000 * 60 * 60 * 24); // in days
-    caseDurations.push(duration);
+    
+    caseDurations.push({
+      caseId,
+      duration,
+      index
+    });
   });
   
   // Calculate avg and median durations
-  const avgCaseDuration = caseDurations.length === 0 
+  const durations = caseDurations.map(item => item.duration);
+  const avgCaseDuration = durations.length === 0 
     ? 0 
-    : caseDurations.reduce((sum, duration) => sum + duration, 0) / caseDurations.length;
+    : durations.reduce((sum, duration) => sum + duration, 0) / durations.length;
   
-  const sortedDurations = [...caseDurations].sort((a, b) => a - b);
+  const sortedDurations = [...durations].sort((a, b) => a - b);
   const medianCaseDuration = sortedDurations.length === 0 
     ? 0 
     : sortedDurations[Math.floor(sortedDurations.length / 2)];
@@ -371,6 +422,13 @@ export const calculateMetrics = (eventLog: EventLogEntry[]): Metrics => {
   // Calculate rework metrics
   const { reworkActivities, reworkPercentage } = findReworkActivities(eventLog);
   
+  // Calculate control limits for case durations
+  const mean = avgCaseDuration;
+  const variance = durations.reduce((sum, d) => sum + Math.pow(d - mean, 2), 0) / durations.length;
+  const stdDev = Math.sqrt(variance);
+  const ucl = mean + 3 * stdDev;
+  const lcl = Math.max(0, mean - 3 * stdDev); // LCL can't be negative for durations
+  
   return {
     totalCases: Object.keys(caseEvents).length,
     totalEvents: eventLog.length,
@@ -382,7 +440,13 @@ export const calculateMetrics = (eventLog: EventLogEntry[]): Metrics => {
     startActivities,
     endActivities,
     reworkActivities,
-    reworkPercentage
+    reworkPercentage,
+    caseDurations: caseDurations,
+    controlLimits: {
+      mean,
+      ucl,
+      lcl
+    }
   };
 };
 
@@ -490,4 +554,296 @@ case003,Review Application,2023-01-08T13:00:00,David,100
 case003,Request Additional Information,2023-01-10T14:30:00,Mary,60
 case003,Review Application,2023-01-12T11:45:00,Mary,100
 case003,Approve Application,2023-01-15T10:00:00,Bob,75`;
+};
+
+// Calculate case durations and return in a structured format
+export const calculateCaseDurations = (eventLog: EventLogEntry[]): { caseId: string; duration: number; index: number }[] => {
+  const caseEvents: Record<string, EventLogEntry[]> = {};
+  
+  // Group events by case
+  eventLog.forEach(entry => {
+    if (!caseEvents[entry.caseId]) {
+      caseEvents[entry.caseId] = [];
+    }
+    caseEvents[entry.caseId].push(entry);
+  });
+  
+  // Calculate durations
+  const caseDurations: { caseId: string; duration: number; index: number }[] = [];
+  
+  Object.entries(caseEvents).forEach(([caseId, events], index) => {
+    events.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+    
+    if (events.length < 2) return; // Need at least 2 events to calculate duration
+    
+    const startTime = new Date(events[0].timestamp).getTime();
+    const endTime = new Date(events[events.length - 1].timestamp).getTime();
+    const duration = (endTime - startTime) / (1000 * 60 * 60 * 24); // in days
+    
+    caseDurations.push({
+      caseId,
+      duration,
+      index
+    });
+  });
+  
+  return caseDurations;
+};
+
+// Get consistent colors and abbreviations for activities
+export const getActivityColors = (eventLog: EventLogEntry[]): ActivityColor[] => {
+  // Extract unique activities
+  const uniqueActivities = Array.from(new Set(eventLog.map(e => e.activity)));
+  
+  // Color palette
+  const colors = [
+    "#3b82f6", // blue
+    "#ef4444", // red
+    "#22c55e", // green
+    "#eab308", // yellow
+    "#a855f7", // purple
+    "#f97316", // orange
+    "#06b6d4", // cyan
+    "#ec4899", // pink
+    "#78716c", // stone
+    "#6366f1", // indigo
+    "#14b8a6", // teal
+    "#d946ef", // fuchsia
+    "#f43f5e", // rose
+    "#8b5cf6", // violet
+    "#10b981", // emerald
+    "#84cc16", // lime
+  ];
+  
+  // Generate abbreviation based on activity label
+  const generateAbbreviation = (activity: string): string => {
+    const words = activity.split(/\s+/);
+    
+    if (words.length === 1) {
+      // Single word - take first 3 chars or all if shorter
+      return activity.substring(0, 3).toUpperCase();
+    } else if (words.length === 2) {
+      // Two words - take first 2 chars from each
+      return (words[0].substring(0, 2) + words[1].substring(0, 2)).toUpperCase();
+    } else if (words.length === 3) {
+      // Three words - take 2 chars from first, 1 char from second and third
+      return (words[0].substring(0, 2) + words[1].substring(0, 1) + words[2].substring(0, 1)).toUpperCase();
+    } else {
+      // Four or more words - take first char from each (up to 4)
+      return words.slice(0, 4).map(word => word.substring(0, 1)).join("").toUpperCase();
+    }
+  };
+  
+  // Assign colors and abbreviations
+  return uniqueActivities.map((activity, index) => ({
+    activity,
+    color: colors[index % colors.length],
+    abbreviation: generateAbbreviation(activity)
+  }));
+};
+
+// Filter process map by activities
+export const filterProcessMapByActivities = (processMap: ProcessMap, selectedActivities: string[]): ProcessMap => {
+  // Filter nodes to include only selected activities + start/end
+  const filteredNodes = processMap.nodes.filter(node => 
+    node.type === 'start' || node.type === 'end' || selectedActivities.includes(node.id)
+  );
+  
+  // Get IDs of all nodes that remain in the filtered map
+  const remainingNodeIds = new Set(filteredNodes.map(node => node.id));
+  
+  // Filter edges to only include connections between remaining nodes
+  const filteredEdges = processMap.edges.filter(edge => 
+    remainingNodeIds.has(edge.source) && remainingNodeIds.has(edge.target)
+  );
+  
+  return {
+    nodes: filteredNodes,
+    edges: filteredEdges
+  };
+};
+
+// Filter process map by variants
+export const filterProcessMapByVariants = (processMap: ProcessMap, selectedVariantIds: number[]): ProcessMap => {
+  if (!selectedVariantIds.length) {
+    return processMap; // If no variants selected, return original map
+  }
+  
+  // Keep all nodes but filter edges
+  const filteredEdges = processMap.edges.filter(edge => {
+    // If edge has no variant information, keep it
+    if (!edge.variantIds || edge.variantIds.length === 0) return true;
+    
+    // Check if any selected variant uses this edge
+    return edge.variantIds.some(id => selectedVariantIds.includes(id));
+  });
+  
+  // Get all node IDs that are used in filtered edges
+  const usedNodeIds = new Set<string>();
+  filteredEdges.forEach(edge => {
+    usedNodeIds.add(edge.source);
+    usedNodeIds.add(edge.target);
+  });
+  
+  // Filter nodes to only include those that are used in filtered edges
+  const filteredNodes = processMap.nodes.filter(node => usedNodeIds.has(node.id));
+  
+  return {
+    nodes: filteredNodes,
+    edges: filteredEdges
+  };
+};
+
+// Cluster variants using a simple clustering algorithm
+export const clusterVariants = (variants: Variant[], numClusters: number): VariantCluster[] => {
+  // If there are fewer variants than requested clusters, return one cluster per variant
+  if (variants.length <= numClusters) {
+    return variants.map((variant, index) => ({
+      id: index + 1,
+      variants: [variant.id],
+      count: variant.count,
+      percentage: variant.percentage,
+      centroids: [variant.path.join(",")]
+    }));
+  }
+  
+  // Calculate similarity between two activity sequences using Levenshtein distance
+  const calculateSimilarity = (path1: string[], path2: string[]): number => {
+    const matrix: number[][] = [];
+    
+    // Initialize matrix
+    for (let i = 0; i <= path1.length; i++) {
+      matrix[i] = [i];
+    }
+    
+    for (let j = 0; j <= path2.length; j++) {
+      matrix[0][j] = j;
+    }
+    
+    // Fill matrix
+    for (let i = 1; i <= path1.length; i++) {
+      for (let j = 1; j <= path2.length; j++) {
+        const cost = path1[i - 1] === path2[j - 1] ? 0 : 1;
+        matrix[i][j] = Math.min(
+          matrix[i - 1][j] + 1, // deletion
+          matrix[i][j - 1] + 1, // insertion
+          matrix[i - 1][j - 1] + cost // substitution
+        );
+      }
+    }
+    
+    // Convert distance to similarity (0-1)
+    const maxLength = Math.max(path1.length, path2.length);
+    const distance = matrix[path1.length][path2.length];
+    return 1 - (distance / maxLength);
+  };
+  
+  // Sort variants by count (most frequent first)
+  const sortedVariants = [...variants].sort((a, b) => b.count - a.count);
+  
+  // Initialize clusters with most frequent variants as centroids
+  const clusters: VariantCluster[] = [];
+  for (let i = 0; i < numClusters; i++) {
+    if (i < sortedVariants.length) {
+      clusters.push({
+        id: i + 1,
+        variants: [sortedVariants[i].id],
+        count: sortedVariants[i].count,
+        percentage: sortedVariants[i].percentage,
+        centroids: [sortedVariants[i].path.join(",")]
+      });
+    }
+  }
+  
+  // Assign remaining variants to clusters
+  for (let i = numClusters; i < sortedVariants.length; i++) {
+    const variant = sortedVariants[i];
+    let bestCluster = 0;
+    let bestSimilarity = -1;
+    
+    // Find the most similar cluster
+    for (let j = 0; j < clusters.length; j++) {
+      const cluster = clusters[j];
+      const centroidPath = cluster.centroids![0].split(",");
+      const similarity = calculateSimilarity(variant.path, centroidPath);
+      
+      if (similarity > bestSimilarity) {
+        bestSimilarity = similarity;
+        bestCluster = j;
+      }
+    }
+    
+    // Add variant to the best cluster
+    clusters[bestCluster].variants.push(variant.id);
+    clusters[bestCluster].count += variant.count;
+    clusters[bestCluster].percentage += variant.percentage;
+  }
+  
+  // Recalculate percentages
+  const totalCases = variants.reduce((sum, v) => sum + v.count, 0);
+  clusters.forEach(cluster => {
+    cluster.percentage = (cluster.count / totalCases) * 100;
+  });
+  
+  return clusters;
+};
+
+// Get case to variant mapping
+export const getCaseVariantMap = (eventLog: EventLogEntry[], variants: Variant[]): Map<string, number> => {
+  const caseActivities: Record<string, string[]> = {};
+  
+  // Group events by case
+  eventLog.forEach(entry => {
+    if (!caseActivities[entry.caseId]) {
+      caseActivities[entry.caseId] = [];
+    }
+    caseActivities[entry.caseId].push(entry.activity);
+  });
+  
+  // Create a map of variant paths to variant IDs for quick lookup
+  const variantPathMap = new Map<string, number>();
+  variants.forEach(variant => {
+    variantPathMap.set(variant.path.join(","), variant.id);
+  });
+  
+  // Map cases to variants
+  const caseVariantMap = new Map<string, number>();
+  
+  Object.entries(caseActivities).forEach(([caseId, activities]) => {
+    const path = activities.join(",");
+    const variantId = variantPathMap.get(path);
+    
+    if (variantId !== undefined) {
+      caseVariantMap.set(caseId, variantId);
+    }
+  });
+  
+  return caseVariantMap;
+};
+
+// Generate CSV data for case-variant-cluster mapping
+export const generateCaseVariantClusterData = (
+  caseVariantMap: Map<string, number>,
+  clusters: VariantCluster[]
+): string[] => {
+  // Create a map of variant IDs to cluster IDs
+  const variantClusterMap = new Map<number, number>();
+  
+  clusters.forEach(cluster => {
+    cluster.variants.forEach(variantId => {
+      variantClusterMap.set(variantId, cluster.id);
+    });
+  });
+  
+  // Generate CSV rows
+  const rows: string[] = [];
+  
+  caseVariantMap.forEach((variantId, caseId) => {
+    const clusterId = variantClusterMap.get(variantId);
+    if (clusterId !== undefined) {
+      rows.push(`${caseId},${variantId},${clusterId}`);
+    }
+  });
+  
+  return rows;
 };
