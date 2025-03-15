@@ -1,22 +1,21 @@
-
 import React, { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { AlertCircleIcon } from "lucide-react";
-import { ColumnMapping } from "@/types";
+import type { ColumnMapping as ColumnMappingType } from "@/types";
 import { toast } from "sonner";
 
 interface ColumnMappingProps {
   columns: string[];
-  onMappingComplete: (mapping: ColumnMapping[], data: string) => void;
+  onMappingComplete: (mapping: ColumnMappingType[], data: string) => void;
   rawData: string;
   onCancel: () => void;
 }
 
 const ColumnMapping: React.FC<ColumnMappingProps> = ({ columns, onMappingComplete, rawData, onCancel }) => {
-  const [mappings, setMappings] = useState<ColumnMapping[]>([]);
+  const [mappings, setMappings] = useState<ColumnMappingType[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const requiredTargets = ['case_id', 'activity', 'timestamp'];
@@ -27,7 +26,7 @@ const ColumnMapping: React.FC<ColumnMappingProps> = ({ columns, onMappingComplet
       const lowerCol = col.toLowerCase();
       
       // Try to guess the type of column based on name
-      let target: ColumnMapping['target'] = 'other';
+      let target: ColumnMappingType['target'] = 'other';
       
       if (lowerCol.includes('case') || lowerCol === 'caseid' || lowerCol === 'case_id') {
         target = 'case_id';
@@ -51,7 +50,7 @@ const ColumnMapping: React.FC<ColumnMappingProps> = ({ columns, onMappingComplet
     setMappings(initialMappings);
   }, [columns]);
   
-  const handleTargetChange = (source: string, target: ColumnMapping['target']) => {
+  const handleTargetChange = (source: string, target: ColumnMappingType['target']) => {
     setMappings(prevMappings => 
       prevMappings.map(mapping => 
         mapping.source === source 
@@ -125,7 +124,7 @@ const ColumnMapping: React.FC<ColumnMappingProps> = ({ columns, onMappingComplet
               <div className="font-medium">{mapping.source}</div>
               <Select 
                 value={mapping.target} 
-                onValueChange={(value) => handleTargetChange(mapping.source, value as ColumnMapping['target'])}
+                onValueChange={(value) => handleTargetChange(mapping.source, value as ColumnMappingType['target'])}
               >
                 <SelectTrigger>
                   <SelectValue placeholder="Select mapping" />
