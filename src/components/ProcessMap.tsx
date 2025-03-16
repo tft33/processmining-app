@@ -259,9 +259,8 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
       const generatedClusters = clusterVariants(numberedVariants, numClusters);
       setClusters(generatedClusters);
       
-      // By default, select all clusters
-      const allClusterIds = generatedClusters.map(c => c.id);
-      setSelectedClusters(allClusterIds);
+      // By default, no clusters are selected (keeping the top 10 variants already set above)
+      setSelectedClusters([]);
     } catch (error) {
       console.error("Error generating initial process map data:", error);
     } finally {
@@ -669,6 +668,80 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
     const sortedEdges = [...map.edges].sort((a, b) => b.count - a.count);
     const topEdgeCount = sortedEdges.length > 0 ? sortedEdges[0].count : 0;
     
+    // Collection to track all pill positions to prevent overlaps
+    const pillPositions: Array<{x: number, y: number, width: number, height: number, count: number}> = [];
+    
+    // Function to check if two rectangles overlap
+    const doRectanglesOverlap = (rect1: {x: number, y: number, width: number, height: number}, 
+                                rect2: {x: number, y: number, width: number, height: number}, 
+                                padding = 5) => {
+      return !(
+        rect1.x + rect1.width + padding < rect2.x || 
+        rect1.x > rect2.x + rect2.width + padding || 
+        rect1.y + rect1.height + padding < rect2.y || 
+        rect1.y > rect2.y + rect2.height + padding
+      );
+    };
+    
+    // Function to generate multiple potential positions for a pill along a path
+    const generatePillPositions = (
+      sourceX: number, sourceY: number, 
+      targetX: number, targetY: number,
+      controlPoints: {x1?: number, y1?: number, x2?: number, y2?: number} = {},
+      isQuadratic = false, isSelfLoop = false, loopSize = 0
+    ) => {
+      const positions = [];
+      
+      // For self-loops, we already have a special position
+      if (isSelfLoop) {
+        if (flowDirection === "top-to-bottom") {
+          positions.push({ x: sourceX + loopSize, y: sourceY });
+        } else {
+          positions.push({ x: sourceX, y: sourceY + loopSize });
+        }
+        return positions;
+      }
+      
+      // For normal paths, try several positions along the path
+      const steps = [0.25, 0.5, 0.75]; // Try at 25%, 50%, and 75% along the path
+      
+      steps.forEach(t => {
+        let x, y;
+        
+        if (controlPoints.x1 !== undefined && controlPoints.y1 !== undefined) {
+          if (isQuadratic) {
+            // Quadratic Bezier formula: B(t) = (1-t)²P₀ + 2(1-t)tP₁ + t²P₂
+            const mt = 1 - t;
+            x = mt * mt * sourceX + 2 * mt * t * controlPoints.x1 + t * t * targetX;
+            y = mt * mt * sourceY + 2 * mt * t * controlPoints.y1 + t * t * targetY;
+          } else if (controlPoints.x2 !== undefined && controlPoints.y2 !== undefined) {
+            // Cubic Bezier formula: B(t) = (1-t)³P₀ + 3(1-t)²tP₁ + 3(1-t)t²P₂ + t³P₃
+            const mt = 1 - t;
+            x = mt * mt * mt * sourceX + 
+                3 * mt * mt * t * controlPoints.x1 + 
+                3 * mt * t * t * controlPoints.x2 + 
+                t * t * t * targetX;
+            y = mt * mt * mt * sourceY + 
+                3 * mt * mt * t * controlPoints.y1 + 
+                3 * mt * t * t * controlPoints.y2 + 
+                t * t * t * targetY;
+          } else {
+            // Linear interpolation for straight lines
+            x = sourceX + t * (targetX - sourceX);
+            y = sourceY + t * (targetY - sourceY);
+          }
+        } else {
+          // Linear interpolation for straight lines
+          x = sourceX + t * (targetX - sourceX);
+          y = sourceY + t * (targetY - sourceY);
+        }
+        
+        positions.push({ x, y });
+      });
+      
+      return positions;
+    };
+    
     // Draw edges first (so they appear behind nodes)
     let edgesSvg = "";
     // Store defs for animations and markers
@@ -809,20 +882,40 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
         
         path = `M${sourceX},${sourceY} C${controlPoint1X},${controlPoint1Y} ${controlPoint2X},${controlPoint2Y} ${finalTargetX},${finalTargetY}`;
       } else if (isDeviation) {
-        // For deviation paths, create a more pronounced curved path
-        // Use quadratic bezier with a steeper curve (45-70 degrees angle)
-        const curveMagnitude = 0.7 + deviationScore * 1.2; // Increased curve for deviation paths
+        // For deviation paths, create a more gentle curved path
+        // Use quadratic bezier with a less steep curve
+        const curveMagnitude = 0.4 + deviationScore * 0.8; // Reduced curve for deviation paths
         
         if (flowDirection === "top-to-bottom") {
-          // Side offset based on relative positions and increased angle
+          // Side offset based on relative positions with reduced angle
           const sideOffset = (sourceX - targetX) * 0.5;
-          controlPoint1X = (sourceX + targetX) / 2 + sideOffset * 1.5;
-          controlPoint1Y = sourceY + distance * 0.35; // Less vertical offset to create steeper angle
+          
+          // Calculate control point with reduced sideOffset factor
+          controlPoint1X = (sourceX + targetX) / 2 + sideOffset * 0.8;
+          controlPoint1Y = sourceY + distance * 0.25; // Reduced vertical offset
+          
+          // Ensure control point stays on the same side of the Y-axis as the source and target
+          const sourceTargetMidX = (sourceX + targetX) / 2;
+          if ((sourceX < sourceTargetMidX && controlPoint1X > sourceTargetMidX) || 
+              (sourceX > sourceTargetMidX && controlPoint1X < sourceTargetMidX)) {
+            // If control point would cross the midpoint between source and target, limit it
+            controlPoint1X = sourceTargetMidX + (sideOffset > 0 ? 1 : -1) * Math.min(Math.abs(sideOffset * 0.8), distance * 0.2);
+          }
         } else {
-          // Side offset based on relative positions and increased angle
+          // Side offset based on relative positions with reduced angle
           const sideOffset = (sourceY - targetY) * 0.5;
-          controlPoint1X = sourceX + distance * 0.35; // Less horizontal offset to create steeper angle
-          controlPoint1Y = (sourceY + targetY) / 2 + sideOffset * 1.5;
+          
+          // Calculate control points with reduced factors
+          controlPoint1X = sourceX + distance * 0.25; // Less horizontal offset
+          controlPoint1Y = (sourceY + targetY) / 2 + sideOffset * 0.8;
+          
+          // Ensure control point stays on the same side of the X-axis as the source and target
+          const sourceTargetMidY = (sourceY + targetY) / 2;
+          if ((sourceY < sourceTargetMidY && controlPoint1Y > sourceTargetMidY) || 
+              (sourceY > sourceTargetMidY && controlPoint1Y < sourceTargetMidY)) {
+            // If control point would cross the midpoint between source and target, limit it
+            controlPoint1Y = sourceTargetMidY + (sideOffset > 0 ? 1 : -1) * Math.min(Math.abs(sideOffset * 0.8), distance * 0.2);
+          }
         }
         
         path = `M${sourceX},${sourceY} Q${controlPoint1X},${controlPoint1Y} ${finalTargetX},${finalTargetY}`;
@@ -889,7 +982,7 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
       // Add animated dot on the path for activity-to-activity paths
       if (isActivityToActivity && !isBackEdge && !isSelfLoop) {
         // Create animation for the dot
-        const dotRadius = Math.max(3, edgeWidth / 1.5); // Size the dot based on edge width
+        const dotRadius = Math.max(3.6, edgeWidth / 1.5 * 1.2); // Size the dot based on edge width, increased by 20%
         const dotColor = edgeColor;
         const animationDuration = Math.max(5, 8 - (edge.count / maxEdgeCount) * 4); // Faster for more frequent paths
         
@@ -901,7 +994,7 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
         `;
       } else if (isSelfLoop) {
         // Add special animation for self-loops
-        const dotRadius = Math.max(3, edgeWidth / 1.5);
+        const dotRadius = Math.max(3.6, edgeWidth / 1.5 * 1.2); // Increased by 20%
         const dotColor = edgeColor;
         // Self-loops should be faster
         const animationDuration = Math.max(3, 5 - (edge.count / maxEdgeCount) * 2);
@@ -913,44 +1006,213 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
         `;
       }
       
-      // Add count pill on the path - bigger and simpler
+      // Add count pill on the path - smaller but still readable
       // Find a point along the path for the pill
       let pillX, pillY;
       
-      if (isSelfLoop) {
-        // For self-loops, place the pill at the top of the loop
-        if (flowDirection === "top-to-bottom") {
-          pillX = sourceX + loopSize;
-          pillY = sourceY;
+      // Calculate pill dimensions (even smaller)
+      const pillWidth = Math.min(28, 18 + String(edge.count).length * 5);
+      const pillHeight = 14;
+      
+      // Generate multiple potential positions
+      const generatePositions = () => {
+        // Array to hold position options
+        const positions = [];
+        
+        // Try different positions along the path (25%, 50%, 75%)
+        const positions_t = [0.25, 0.5, 0.75]; 
+        
+        if (isSelfLoop) {
+          // For self-loops, keep the existing logic
+          if (flowDirection === "top-to-bottom") {
+            positions.push({ x: sourceX + loopSize, y: sourceY });
+          } else {
+            positions.push({ x: sourceX, y: sourceY + loopSize });
+          }
+        } else if (isBackEdge) {
+          // For cubic bezier paths (back edges)
+          // MODIFICATION: Use t-values that avoid the beginning segment of the path
+          // Instead of [0.25, 0.5, 0.75], use [0.5, 0.65, 0.8] to stay away from the beginning
+          const backEdgePositions_t = [0.5, 0.65, 0.8]; 
+          
+          for (const t of backEdgePositions_t) {
+            // Cubic Bezier formula B(t) = (1-t)³P₀ + 3(1-t)²tP₁ + 3(1-t)t²P₂ + t³P₃
+            const mt = 1 - t;
+            const mt2 = mt * mt;
+            const mt3 = mt2 * mt;
+            const t2 = t * t;
+            const t3 = t2 * t;
+            
+            const x = mt3 * sourceX + 
+                      3 * mt2 * t * controlPoint1X + 
+                      3 * mt * t2 * controlPoint2X + 
+                      t3 * targetX;
+            const y = mt3 * sourceY + 
+                      3 * mt2 * t * controlPoint1Y + 
+                      3 * mt * t2 * controlPoint2Y + 
+                      t3 * targetY;
+            
+            positions.push({ x, y });
+          }
+          
+          // Also add a position closer to the target but not at the very end
+          // This is better than the default midpoint for back edges
+          const t_nearTarget = 0.85;
+          const mt_nearTarget = 1 - t_nearTarget;
+          const mt2_nearTarget = mt_nearTarget * mt_nearTarget;
+          const mt3_nearTarget = mt2_nearTarget * mt_nearTarget;
+          const t2_nearTarget = t_nearTarget * t_nearTarget;
+          const t3_nearTarget = t2_nearTarget * t_nearTarget;
+          
+          const nearTargetX = mt3_nearTarget * sourceX + 
+                              3 * mt2_nearTarget * t_nearTarget * controlPoint1X + 
+                              3 * mt_nearTarget * t2_nearTarget * controlPoint2X + 
+                              t3_nearTarget * targetX;
+          const nearTargetY = mt3_nearTarget * sourceY + 
+                              3 * mt2_nearTarget * t_nearTarget * controlPoint1Y + 
+                              3 * mt_nearTarget * t2_nearTarget * controlPoint2Y + 
+                              t3_nearTarget * targetY;
+          
+          positions.push({ x: nearTargetX, y: nearTargetY });
+        } else if (isDeviation) {
+          // For quadratic bezier paths (deviations)
+          for (const t of positions_t) {
+            // Quadratic Bezier formula B(t) = (1-t)²P₀ + 2(1-t)tP₁ + t²P₂
+            const mt = 1 - t;
+            const mt2 = mt * mt;
+            const t2 = t * t;
+            
+            const x = mt2 * sourceX + 2 * mt * t * controlPoint1X + t2 * targetX;
+            const y = mt2 * sourceY + 2 * mt * t * controlPoint1Y + t2 * targetY;
+            
+            positions.push({ x, y });
+          }
+          
+          // Also add the default position as a fallback
+          positions.push({ 
+            x: (sourceX + 2 * controlPoint1X + targetX) / 4,
+            y: (sourceY + 2 * controlPoint1Y + targetY) / 4
+          });
         } else {
-          pillX = sourceX;
-          pillY = sourceY + loopSize;
+          // For main paths and straight lines
+          if (isStartEdge || isEndEdge) {
+            // Linear interpolation for straight lines
+            for (const t of positions_t) {
+              const x = sourceX + t * (targetX - sourceX);
+              const y = sourceY + t * (targetY - sourceY);
+              positions.push({ x, y });
+            }
+          } else {
+            // Quadratic interpolation for simple curves
+            const midX = (sourceX + targetX) / 2;
+            const midY = (sourceY + targetY) / 2;
+            
+            for (const t of positions_t) {
+              // Quadratic Bezier formula with the midpoint as control
+              const mt = 1 - t;
+              const mt2 = mt * mt;
+              const t2 = t * t;
+              
+              const x = mt2 * sourceX + 2 * mt * t * midX + t2 * targetX;
+              const y = mt2 * sourceY + 2 * mt * t * midY + t2 * targetY;
+              
+              positions.push({ x, y });
+            }
+          }
+          
+          // Add default midpoint as a fallback
+          positions.push({ 
+            x: (sourceX + targetX) / 2, 
+            y: (sourceY + targetY) / 2 
+          });
         }
-      } else if (isBackEdge) {
-        // For cubic bezier, we find a point halfway
-        pillX = (sourceX + controlPoint1X + controlPoint2X + targetX) / 4;
-        pillY = (sourceY + controlPoint1Y + controlPoint2Y + targetY) / 4;
-      } else if (isDeviation) {
-        // For quadratic bezier
-        pillX = (sourceX + 2 * controlPoint1X + targetX) / 4;
-        pillY = (sourceY + 2 * controlPoint1Y + targetY) / 4;
-      } else {
-        // For straight lines, just use the midpoint
-        pillX = (sourceX + targetX) / 2;
-        pillY = (sourceY + targetY) / 2;
+        
+        return positions;
+      };
+      
+      // Get potential positions
+      const potentialPositions = generatePositions();
+      
+      // Try each position to find one without overlaps
+      let foundNonOverlappingPosition = false;
+      
+      // Sort potential positions from highest frequency to lowest
+      // We'll check more positions for important paths (higher counts)
+      const positionsToCheck = edge.count > maxEdgeCount * 0.5 
+        ? potentialPositions // Check all positions for important edges
+        : potentialPositions.slice(0, 2); // Check fewer positions for less important edges
+      
+      for (const pos of positionsToCheck) {
+        const pillRect = {
+          x: pos.x - pillWidth/2,
+          y: pos.y - pillHeight/2,
+          width: pillWidth,
+          height: pillHeight
+        };
+        
+        // Check if this position overlaps with any existing pills
+        const hasOverlap = pillPositions.some(existingPill => 
+          doRectanglesOverlap(pillRect, existingPill)
+        );
+        
+        if (!hasOverlap) {
+          // Found a non-overlapping position
+          pillX = pos.x;
+          pillY = pos.y;
+          foundNonOverlappingPosition = true;
+          
+          // Add this position to our tracking array
+          pillPositions.push({
+            ...pillRect,
+            count: edge.count
+          });
+          
+          break;
+        }
       }
       
-      // Add a pill-shaped count label - larger and just showing the number
-      const pillWidth = Math.min(45, 30 + String(edge.count).length * 7);
-      const pillHeight = 22;
+      // If no non-overlapping position was found, use the original calculation
+      // but add a higher z-index for more important paths (higher counts)
+      if (!foundNonOverlappingPosition) {
+        if (isSelfLoop) {
+          if (flowDirection === "top-to-bottom") {
+            pillX = sourceX + loopSize;
+            pillY = sourceY;
+          } else {
+            pillX = sourceX;
+            pillY = sourceY + loopSize;
+          }
+        } else if (isBackEdge) {
+          pillX = (sourceX + controlPoint1X + controlPoint2X + targetX) / 4;
+          pillY = (sourceY + controlPoint1Y + controlPoint2Y + targetY) / 4;
+        } else if (isDeviation) {
+          pillX = (sourceX + 2 * controlPoint1X + targetX) / 4;
+          pillY = (sourceY + 2 * controlPoint1Y + targetY) / 4;
+        } else {
+          pillX = (sourceX + targetX) / 2;
+          pillY = (sourceY + targetY) / 2;
+        }
+        
+        // Still track this position
+        pillPositions.push({
+          x: pillX - pillWidth/2,
+          y: pillY - pillHeight/2,
+          width: pillWidth,
+          height: pillHeight,
+          count: edge.count
+        });
+      }
+      
+      // Sort edges by count to ensure more important counts are drawn on top
+      const zIndex = Math.max(1, Math.floor((edge.count / maxEdgeCount) * 10));
       
       edgesSvg += `
         <g transform="translate(${pillX - pillWidth/2}, ${pillY - pillHeight/2})">
-          <rect x="0" y="0" width="${pillWidth}" height="${pillHeight}" rx="11" 
-                fill="white" stroke="#cbd5e1" stroke-width="1" />
-          <text x="${pillWidth/2}" y="${pillHeight/2 + 1}" 
+          <rect x="0" y="0" width="${pillWidth}" height="${pillHeight}" rx="7" 
+                fill="white" stroke="#cbd5e1" stroke-width="0.8" style="z-index: ${zIndex};" />
+          <text x="${pillWidth/2}" y="${pillHeight/2 + 0.5}" 
                 text-anchor="middle" dominant-baseline="middle" 
-                font-size="12" font-weight="500" fill="#334155">
+                font-size="8" font-weight="500" fill="#334155" style="z-index: ${zIndex + 1};">
             ${edge.count}
           </text>
         </g>
