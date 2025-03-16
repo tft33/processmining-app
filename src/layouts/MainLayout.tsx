@@ -28,7 +28,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({
         {children}
       </main>
       <footer className="border-t py-4 px-4 text-center text-sm text-muted-foreground">
-        <p>Process Mining Visualizer • {new Date().getFullYear()}</p>
+        <p>ProcessMiner • {new Date().getFullYear()}</p>
       </footer>
     </div>
   );

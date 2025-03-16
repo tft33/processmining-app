@@ -1,8 +1,7 @@
-
 import React, { useState, useCallback } from "react";
 import { useDropzone } from "react-dropzone";
 import { Button } from "@/components/ui/button";
-import { UploadIcon, FileTextIcon, AlertCircleIcon } from "lucide-react";
+import { UploadIcon, FileTextIcon, AlertCircleIcon, ExternalLinkIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -148,9 +147,9 @@ const Upload: React.FC<UploadProps> = ({ onDataLoaded }) => {
     <div className="w-full max-w-3xl mx-auto animate-fade-in">
       <Card className="shadow-lg">
         <CardHeader>
-          <CardTitle className="text-2xl font-bold">Process Mining Visualizer</CardTitle>
+          <CardTitle className="text-2xl font-bold">Import Event Log</CardTitle>
           <CardDescription>
-            Import your event log CSV file to start analyzing your process data
+            Upload your process data to begin analysis and visualization
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -254,16 +253,34 @@ const Upload: React.FC<UploadProps> = ({ onDataLoaded }) => {
           <div className="text-sm text-muted-foreground">
             Don't have a CSV file?
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={loadSample}
-            disabled={isLoading}
-            className="flex items-center gap-1"
-          >
-            <FileTextIcon className="w-4 h-4" />
-            <span>Load Sample Data</span>
-          </Button>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={loadSample}
+              disabled={isLoading}
+              className="flex items-center gap-1"
+            >
+              <FileTextIcon className="w-4 h-4" />
+              <span>Use Sample Data</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="flex items-center gap-1"
+              asChild
+            >
+              <a 
+                href="https://eventlog.anttonikola.fi/" 
+                target="_blank" 
+                rel="noopener noreferrer"
+              >
+                <FileTextIcon className="w-4 h-4" />
+                <span>Generate Event Log</span>
+                <ExternalLinkIcon className="w-3 h-3 ml-1" />
+              </a>
+            </Button>
+          </div>
         </CardFooter>
       </Card>
     </div>

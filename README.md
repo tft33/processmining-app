@@ -1,69 +1,68 @@
-# Welcome to your Lovable project
+# ProcessMiner
 
-## Project info
+A powerful tool for visualizing and analyzing process event logs through interactive visualizations.
 
-**URL**: https://lovable.dev/projects/b6a6b089-a682-4d72-9e2d-eec8b2fdd66d
+## Overview
 
-## How can I edit this code?
+ProcessMiner helps you understand and optimize your business processes by providing clear visualizations and metrics from your event log data. Upload your event logs and gain valuable insights through:
 
-There are several ways of editing your application.
+- **Process Maps**: Visualize the flow of activities and identify common paths
+- **Metrics Dashboard**: Get key performance indicators about your process execution
+- **Event Log Analysis**: Explore the raw event data with filtering and sorting capabilities
+- **Variant Analysis**: Discover different process variants and their frequencies
+- **Variant Clustering**: Group similar process variants to identify patterns
 
-**Use Lovable**
-
-Simply visit the [Lovable Project](https://lovable.dev/projects/b6a6b089-a682-4d72-9e2d-eec8b2fdd66d) and start prompting.
-
-Changes made via Lovable will be committed automatically to this repo.
-
-**Use your preferred IDE**
-
-If you want to work locally using your own IDE, you can clone this repo and push changes. Pushed changes will also be reflected in Lovable.
+## Getting Started
 
 The only requirement is having Node.js & npm installed - [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating)
 
-Follow these steps:
-
 ```sh
-# Step 1: Clone the repository using the project's Git URL.
+# Step 1: Clone the repository
 git clone <YOUR_GIT_URL>
 
-# Step 2: Navigate to the project directory.
-cd <YOUR_PROJECT_NAME>
+# Step 2: Navigate to the project directory
+cd process-visualizer-haven
 
-# Step 3: Install the necessary dependencies.
+# Step 3: Install the necessary dependencies
 npm i
 
-# Step 4: Start the development server with auto-reloading and an instant preview.
+# Step 4: Start the development server with auto-reloading
 npm run dev
 ```
 
-**Edit a file directly in GitHub**
+## How to Use
 
-- Navigate to the desired file(s).
-- Click the "Edit" button (pencil icon) at the top right of the file view.
-- Make your changes and commit the changes.
+1. **Upload Data**: Start by uploading your event log in CSV format
+2. **Choose Visualization**: Select from different view modes in the navigation bar
+3. **Explore Insights**: Interact with the visualizations to discover patterns
+4. **Export Results**: Download your data or export visualizations as needed
 
-**Use GitHub Codespaces**
+## Technologies Used
 
-- Navigate to the main page of your repository.
-- Click on the "Code" button (green button) near the top right.
-- Select the "Codespaces" tab.
-- Click on "New codespace" to launch a new Codespace environment.
-- Edit files directly within the Codespace and commit and push your changes once you're done.
+This project is built with modern web technologies:
 
-## What technologies are used for this project?
+- **Vite**: Fast build tool and development server
+- **TypeScript**: Type-safe JavaScript
+- **React**: UI component library
+- **shadcn-ui**: Beautiful UI components
+- **Tailwind CSS**: Utility-first CSS framework
+- **TanStack Query**: Data fetching and state management
 
-This project is built with .
+## Deployment
 
-- Vite
-- TypeScript
-- React
-- shadcn-ui
-- Tailwind CSS
+You can deploy this application on any static site hosting service like:
 
-## How can I deploy this project?
+- Netlify
+- Vercel
+- GitHub Pages
+- AWS Amplify
 
-Simply open [Lovable](https://lovable.dev/projects/b6a6b089-a682-4d72-9e2d-eec8b2fdd66d) and click on Share -> Publish.
+Simply build the project with `npm run build` and deploy the resulting `/dist` directory.
 
-## I want to use a custom domain - is that possible?
+## Contributing
 
-We don't support custom domains (yet). If you want to deploy your project under your own domain then we recommend using Netlify. Visit our docs for more details: [Custom domains](https://docs.lovable.dev/tips-tricks/custom-domain/)
+Contributions are welcome! Feel free to open issues or submit pull requests to help improve ProcessMiner.
+
+## License
+
+This project is licensed under the MIT License - see the LICENSE file for details.

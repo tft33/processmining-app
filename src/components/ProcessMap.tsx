@@ -12,7 +12,9 @@ import {
   LayersIcon,
   SlidersHorizontalIcon,
   BarChart,
-  GroupIcon
+  GroupIcon,
+  MaximizeIcon,
+  FileTextIcon
 } from "lucide-react";
 import { ProcessMap as ProcessMapType, ProcessNode, ProcessEdge, Variant, ActivityColor, VariantCluster } from "@/types";
 import { 
@@ -165,6 +167,51 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
   // Reset pan when zoom changes
   const resetPan = () => {
     setPanOffset({ x: 0, y: 0 });
+  };
+  
+  // Handle mouse wheel zooming
+  const handleMouseWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    
+    // Get the container and its dimensions
+    const container = document.getElementById("process-map-container");
+    if (!container) return;
+    
+    // Apply less sensitivity by reducing the delta
+    const reducedDelta = e.deltaY * 0.4; // Reduce sensitivity by 60%
+    
+    // Exit if the wheel movement is too small after sensitivity reduction
+    if (Math.abs(reducedDelta) < 2) return;
+    
+    const containerRect = container.getBoundingClientRect();
+    
+    // Calculate mouse position relative to the container
+    const mouseX = e.clientX - containerRect.left;
+    const mouseY = e.clientY - containerRect.top;
+    
+    // Convert mouse position to SVG coordinates (accounting for current zoom and pan)
+    const svgX = (mouseX / zoom) - panOffset.x;
+    const svgY = (mouseY / zoom) - panOffset.y;
+    
+    // More conservative zoom factors (5% change instead of 10%)
+    const zoomFactor = reducedDelta < 0 ? 1.05 : 0.95; // Zoom in or out by 5%
+    
+    // Calculate new zoom level (with limits)
+    const newZoom = Math.min(Math.max(0.3, zoom * zoomFactor), 3);
+    
+    // If zoom didn't change (due to limits), exit
+    if (newZoom === zoom) return;
+    
+    // Calculate new pan offset to keep the point under the cursor fixed
+    const newPanOffsetX = svgX - (mouseX / newZoom);
+    const newPanOffsetY = svgY - (mouseY / newZoom);
+    
+    // Update state with new zoom and pan values
+    setZoom(newZoom);
+    setPanOffset({ 
+      x: newPanOffsetX, 
+      y: newPanOffsetY 
+    });
   };
   
   useEffect(() => {
@@ -421,11 +468,6 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
       
       // Apply path threshold filtering
       if (pathThreshold > 0) {
-        // Get the highest frequency
-        const highestFrequency = Math.max(...filteredMap.edges.map(edge => 
-          countType === 'event' ? edge.eventCount : edge.caseCount
-        ));
-        
         // First filter edges based on threshold - make it inclusive (>= instead of >)
         const filteredEdges = filteredMap.edges.filter(edge => {
           const edgeCount = countType === 'event' ? edge.eventCount : edge.caseCount;
@@ -457,7 +499,7 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
         edge.count = countType === 'event' ? edge.eventCount : edge.caseCount;
       });
       
-      // Topological sort and positioning
+      // Calculate positions
       const positionedMap = positionNodesTopological(filteredMap, flowDirection);
       
       setProcessMap(positionedMap);
@@ -472,7 +514,7 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
     }
   }, [originalMap, selectedVariants, selectedActivities, pathThreshold, flowDirection, dimensions.width, dimensions.height, zoom, countType, panOffset, clusters, selectedClusters]);
   
-  // Filter process map by variants, but preserve both count types
+  // Filter process map by variants
   const filterExtendedProcessMapByVariants = (map: ExtendedProcessMap, variantIds: number[]): ExtendedProcessMap => {
     if (variantIds.length === 0 || !map) {
       return { nodes: [], edges: [] };
@@ -483,11 +525,31 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
       return map;
     }
     
-    // Filter edges based on selected variants
-    const filteredEdges = map.edges.filter(edge => {
+    // Filter and recalculate edge counts based on selected variants
+    const filteredEdges = map.edges.map(edge => {
       const edgeVariants = edge.variantIds || [];
-      return edgeVariants.some(id => variantIds.includes(id));
-    });
+      const selectedEdgeVariants = edgeVariants.filter(id => variantIds.includes(id));
+      
+      if (selectedEdgeVariants.length === 0) {
+        return null; // This edge has no selected variants
+      }
+      
+      // Instead of trying to sum variant counts directly, we'll calculate
+      // a proportion of the original edge counts based on selected variants
+      const selectedRatio = selectedEdgeVariants.length / edgeVariants.length;
+      
+      // Apply ratio to calculate new counts
+      const eventCount = Math.round(edge.eventCount * selectedRatio);
+      const caseCount = Math.round(edge.caseCount * selectedRatio);
+      
+      // Return a new edge object with updated counts
+      return {
+        ...edge,
+        eventCount,
+        caseCount,
+        count: countType === 'event' ? eventCount : caseCount
+      };
+    }).filter((edge): edge is ExtendedProcessEdge => edge !== null);
     
     // Collect all node IDs that are used in the filtered edges
     const usedNodeIds = new Set<string>();
@@ -496,8 +558,53 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
       usedNodeIds.add(edge.target);
     });
     
-    // Filter nodes to only keep those that are used in edges
-    const filteredNodes = map.nodes.filter(node => usedNodeIds.has(node.id));
+    // Filter nodes and recalculate their counts
+    const filteredNodes = map.nodes.filter(node => usedNodeIds.has(node.id)).map(node => {
+      // For each node, recalculate counts based on the connected edges
+      const incomingEdges = filteredEdges.filter(edge => edge.target === node.id);
+      const outgoingEdges = filteredEdges.filter(edge => edge.source === node.id);
+      
+      // For special nodes like start and end, use the connected edges
+      if (node.id === 'start') {
+        // Start node count is based on outgoing edges
+        const eventCount = outgoingEdges.reduce((sum, edge) => sum + edge.eventCount, 0);
+        const caseCount = outgoingEdges.reduce((sum, edge) => sum + edge.caseCount, 0);
+        return {
+          ...node,
+          eventCount,
+          caseCount,
+          count: countType === 'event' ? eventCount : caseCount
+        };
+      } else if (node.id === 'end') {
+        // End node count is based on incoming edges
+        const eventCount = incomingEdges.reduce((sum, edge) => sum + edge.eventCount, 0);
+        const caseCount = incomingEdges.reduce((sum, edge) => sum + edge.caseCount, 0);
+        return {
+          ...node,
+          eventCount,
+          caseCount,
+          count: countType === 'event' ? eventCount : caseCount
+        };
+      }
+      
+      // For regular nodes, we need to approximate
+      // We'll use the maximum of incoming or outgoing edge totals
+      const incomingEventCount = incomingEdges.reduce((sum, edge) => sum + edge.eventCount, 0);
+      const outgoingEventCount = outgoingEdges.reduce((sum, edge) => sum + edge.eventCount, 0);
+      const incomingCaseCount = incomingEdges.reduce((sum, edge) => sum + edge.caseCount, 0);
+      const outgoingCaseCount = outgoingEdges.reduce((sum, edge) => sum + edge.caseCount, 0);
+      
+      // Use the maximum for consistency
+      const eventCount = Math.max(incomingEventCount, outgoingEventCount);
+      const caseCount = Math.max(incomingCaseCount, outgoingCaseCount);
+      
+      return {
+        ...node,
+        eventCount,
+        caseCount,
+        count: countType === 'event' ? eventCount : caseCount
+      };
+    });
     
     return {
       nodes: filteredNodes,
@@ -753,7 +860,7 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
         edgeColor = "#2563eb";
       }
       
-      // Set dash array based on connection to start/end nodes
+      // CHANGE #3: Set dash array only for paths connecting to start/end nodes
       const dashArray = isStartEdge || isEndEdge ? "6,4" : "none";
       
       // Add edge to SVG
@@ -860,12 +967,16 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
       
       const { width, height } = calculateNodeSize(node, maxNodeCount);
       
-      // Determine node color based on type (for border color)
+      // CHANGE #2: Determine node color and border style (dashed for start/end)
       let nodeBorderColor;
+      let borderStyle = "";
+      
       if (node.type === 'start') {
         nodeBorderColor = "#84cc16"; // Green
+        borderStyle = "stroke-dasharray=\"6,3\""; // Dashed border for start node
       } else if (node.type === 'end') {
         nodeBorderColor = "#ef4444"; // Red
+        borderStyle = "stroke-dasharray=\"6,3\""; // Dashed border for end node
       } else {
         // For regular activities, get color from activity colors or use default blue
         const activityInfo = activityColors.find(a => a.activity === node.label);
@@ -882,19 +993,19 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
         displayLabel = node.label;
       }
       
-      // Create a card-like appearance for the node - simplified design
+      // CHANGE #1: Improve handling of long activity labels using foreignObject for proper text wrapping
       nodesSvg += `
         <g class="process-node" transform="translate(${node.x - width/2},${node.y - height/2})">
           <!-- Node card background -->
           <rect x="0" y="0" width="${width}" height="${height}" rx="4" 
-                fill="white" stroke="${nodeBorderColor}" stroke-width="2" filter="url(#card-shadow)" />
+                fill="white" stroke="${nodeBorderColor}" stroke-width="2" ${borderStyle} filter="url(#card-shadow)" />
           
-          <!-- Node label -->
-          <text x="${width/2}" y="${height/2 - 5}" 
-                text-anchor="middle" dominant-baseline="middle" 
-                font-size="13" font-weight="500" fill="#334155">
-            ${displayLabel}
-          </text>
+          <!-- Node label with wrapping for long labels -->
+          <foreignObject x="5" y="5" width="${width-10}" height="${height/2}">
+            <div xmlns="http://www.w3.org/1999/xhtml" style="width: 100%; text-align: center; font-size: 13px; font-weight: 500; color: #334155; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word;">
+              ${displayLabel}
+            </div>
+          </foreignObject>
           
           <!-- Count inside the node -->
           <text x="${width/2}" y="${height/2 + 15}" 
@@ -1250,8 +1361,58 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
   
   // Reset zoom and pan
   const handleReset = () => {
+    // First reset zoom and pan to default values
     setZoom(1);
-    resetPan();
+    setPanOffset({ x: 0, y: 0 });
+    
+    // This setTimeout allows the map to be redrawn before we try to fit it in view
+    setTimeout(() => {
+      const container = document.getElementById("process-map-container");
+      const mapSvg = container?.querySelector("svg");
+      
+      if (!container || !mapSvg || !processMap?.nodes.length) return;
+      
+      // Get dimensions
+      const containerWidth = container.clientWidth;
+      const containerHeight = container.clientHeight;
+      
+      // Find the bounds of all nodes to determine map size
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      
+      processMap.nodes.forEach(node => {
+        if (node.x === undefined || node.y === undefined) return;
+        
+        // Consider node dimensions (approximate based on calculateNodeSize)
+        const nodeSize = 150; // Approximate max node width
+        
+        minX = Math.min(minX, node.x - nodeSize/2);
+        maxX = Math.max(maxX, node.x + nodeSize/2);
+        minY = Math.min(minY, node.y - nodeSize/2);
+        maxY = Math.max(maxY, node.y + nodeSize/2);
+      });
+      
+      // Calculate required scale to fit everything
+      if (minX !== Infinity && maxX !== -Infinity && minY !== Infinity && maxY !== -Infinity) {
+        const mapWidth = maxX - minX + 100; // Add margin
+        const mapHeight = maxY - minY + 100; // Add margin
+        
+        // Calculate optimal zoom level to fit entire map
+        const widthRatio = containerWidth / mapWidth;
+        const heightRatio = containerHeight / mapHeight;
+        const optimalZoom = Math.min(widthRatio, heightRatio) * 0.8; // 80% to leave some margin
+        
+        // Calculate center position
+        const centerX = (minX + maxX) / 2;
+        const centerY = (minY + maxY) / 2;
+        
+        // Set new values for centered view
+        setZoom(Math.min(Math.max(0.5, optimalZoom), 2)); // Limit zoom between 0.5 and 2
+        setPanOffset({
+          x: (containerWidth / 2 / optimalZoom) - centerX,
+          y: (containerHeight / 2 / optimalZoom) - centerY
+        });
+      }
+    }, 50);
   };
   
   // Handle direction change
@@ -1337,22 +1498,96 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
   
   // Toggle cluster selection
   const toggleCluster = (clusterId: number) => {
+    const cluster = clusters.find(c => c.id === clusterId);
+    if (!cluster) return;
+    
+    // Check if we're selecting or deselecting the cluster
+    const isSelecting = !selectedClusters.includes(clusterId);
+    
+    // Update selected clusters
     setSelectedClusters(prev => 
-      prev.includes(clusterId)
-        ? prev.filter(id => id !== clusterId)
-        : [...prev, clusterId]
+      isSelecting
+        ? [...prev, clusterId]
+        : prev.filter(id => id !== clusterId)
     );
+    
+    // Update variants based on cluster selection/deselection
+    if (isSelecting) {
+      // When selecting a cluster, add all its variants to selectedVariants if not already there
+      setSelectedVariants(prev => {
+        const newVariants = [...prev];
+        cluster.variants.forEach(variantId => {
+          if (!newVariants.includes(variantId)) {
+            newVariants.push(variantId);
+          }
+        });
+        return newVariants;
+      });
+    } else {
+      // When deselecting a cluster, remove its variants from selectedVariants only if they
+      // don't belong to any other selected cluster
+      setSelectedVariants(prev => {
+        // First, collect all variants from still-selected clusters
+        const variantsInOtherClusters = new Set<number>();
+        
+        clusters
+          .filter(c => c.id !== clusterId && selectedClusters.includes(c.id))
+          .forEach(c => {
+            c.variants.forEach(variantId => {
+              variantsInOtherClusters.add(variantId);
+            });
+          });
+        
+        // Keep variants that are either manually selected (not part of this cluster)
+        // or are part of other selected clusters
+        return prev.filter(variantId => 
+          !cluster.variants.includes(variantId) || variantsInOtherClusters.has(variantId)
+        );
+      });
+    }
   };
   
   // Select all clusters
   const selectAllClusters = () => {
     const allClusterIds = clusters.map(c => c.id);
     setSelectedClusters(allClusterIds);
+    
+    // Collect all variants from all clusters
+    const variantsFromClusters = new Set<number>();
+    clusters.forEach(cluster => {
+      cluster.variants.forEach(variantId => {
+        variantsFromClusters.add(variantId);
+      });
+    });
+    
+    // Add all cluster variants to the selectedVariants
+    setSelectedVariants(prev => {
+      const newVariants = [...prev];
+      variantsFromClusters.forEach(variantId => {
+        if (!newVariants.includes(variantId)) {
+          newVariants.push(variantId);
+        }
+      });
+      return newVariants;
+    });
   };
   
   // Clear all clusters
   const clearAllClusters = () => {
     setSelectedClusters([]);
+    
+    // Collect all variants that belong to any cluster
+    const clusterVariantIds = new Set<number>();
+    clusters.forEach(cluster => {
+      cluster.variants.forEach(variantId => {
+        clusterVariantIds.add(variantId);
+      });
+    });
+    
+    // Remove all cluster variants from the selected variants
+    setSelectedVariants(prev => 
+      prev.filter(variantId => !clusterVariantIds.has(variantId))
+    );
   };
   
   // Handle number of clusters change
@@ -1387,261 +1622,460 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
     );
   };
   
+  // Add the function to calculate average case duration
+  // Place this near other utility functions in the component
+  const calculateAvgDuration = () => {
+    const caseDurations: Record<string, { start: Date | null, end: Date | null }> = {};
+    
+    // Group events by case and find start/end times
+    eventLog.forEach(event => {
+      if (!caseDurations[event.caseId]) {
+        caseDurations[event.caseId] = { start: null, end: null };
+      }
+      
+      const eventDate = new Date(event.timestamp);
+      if (!caseDurations[event.caseId].start || eventDate < caseDurations[event.caseId].start!) {
+        caseDurations[event.caseId].start = eventDate;
+      }
+      if (!caseDurations[event.caseId].end || eventDate > caseDurations[event.caseId].end!) {
+        caseDurations[event.caseId].end = eventDate;
+      }
+    });
+    
+    // Calculate durations in milliseconds
+    const durations = Object.values(caseDurations)
+      .filter(d => d.start && d.end)
+      .map(d => d.end!.getTime() - d.start!.getTime());
+    
+    if (durations.length === 0) return "0d 0h";
+    
+    // Calculate average
+    const avgDurationMs = durations.reduce((sum, d) => sum + d, 0) / durations.length;
+    
+    // Convert to days and hours
+    const days = Math.floor(avgDurationMs / (24 * 60 * 60 * 1000));
+    const hours = Math.floor((avgDurationMs % (24 * 60 * 60 * 1000)) / (60 * 60 * 1000));
+    
+    return `${days}d ${hours}h`;
+  };
+  
+  // Function to calculate rework percentage
+  const calculateReworkPercentage = () => {
+    // Count activities that are repeated within the same case
+    const caseActivities: Record<string, string[]> = {};
+    eventLog.forEach(event => {
+      if (!caseActivities[event.caseId]) {
+        caseActivities[event.caseId] = [];
+      }
+      caseActivities[event.caseId].push(event.activity);
+    });
+    
+    let totalActivities = 0;
+    let reworkActivities = 0;
+    
+    Object.values(caseActivities).forEach(activities => {
+      totalActivities += activities.length;
+      
+      // Count repeated activities (rework)
+      const activityCounts: Record<string, number> = {};
+      activities.forEach(activity => {
+        activityCounts[activity] = (activityCounts[activity] || 0) + 1;
+      });
+      
+      // Sum up all activities that occurred more than once (the extra occurrences)
+      Object.values(activityCounts).forEach(count => {
+        if (count > 1) {
+          reworkActivities += (count - 1);
+        }
+      });
+    });
+    
+    if (totalActivities === 0) return "0.0%";
+    
+    return `${((reworkActivities / totalActivities) * 100).toFixed(1)}%`;
+  };
+  
+  // Check if a variant is part of a selected cluster
+  const isVariantInSelectedCluster = useMemo(() => {
+    // If no clusters are selected, return false for all variants
+    if (selectedClusters.length === 0) {
+      return (variantId: number) => false;
+    }
+    
+    // Build a map of variant IDs to clusters they belong to
+    const variantToClusterMap = new Map<number, Set<number>>();
+    
+    clusters.forEach(cluster => {
+      cluster.variants.forEach(variantId => {
+        if (!variantToClusterMap.has(variantId)) {
+          variantToClusterMap.set(variantId, new Set());
+        }
+        variantToClusterMap.get(variantId)?.add(cluster.id);
+      });
+    });
+    
+    // Return a function that checks if the variant belongs to any selected cluster
+    return (variantId: number) => {
+      const clusterIds = variantToClusterMap.get(variantId);
+      if (!clusterIds) return false;
+      
+      return Array.from(clusterIds).some(clusterId => selectedClusters.includes(clusterId));
+    };
+  }, [clusters, selectedClusters]);
+  
   return (
-    <Card className="flex-1 shadow-md overflow-hidden animate-fade-in">
-      <CardHeader className="pb-2">
-        <div className="flex items-center justify-between">
-          <div>
-            <CardTitle>Process Map</CardTitle>
-            <CardDescription>
-              Visual representation of your process flow
-            </CardDescription>
-          </div>
-          <div className="flex gap-2 items-center">
-            {/* Count Type Selector */}
-            <Select
-              value={countType}
-              onValueChange={handleCountTypeChange}
-            >
-              <SelectTrigger className="w-[140px]">
-                <div className="flex items-center gap-2">
-                  <BarChart className="h-4 w-4" />
-                  <span>{countType === 'event' ? 'Event Count' : 'Case Count'}</span>
+    <Card className="flex-1 shadow-md overflow-hidden animate-fade-in flex h-[calc(100vh-10rem)] flex-col md:flex-row">
+      {/* Left Sidebar for Filters */}
+      <div className="w-full md:w-72 lg:w-80 border-b md:border-b-0 md:border-r p-4 flex flex-col gap-3 overflow-y-auto max-h-[300px] md:max-h-none md:h-full">
+        <div>
+          <CardTitle>Process Map</CardTitle>
+          <CardDescription className="mt-1">
+            Visual representation of your process flow
+          </CardDescription>
+        </div>
+        
+        {/* Count Type Selector */}
+        <div className="space-y-1">
+          <h3 className="text-sm font-medium">Count Type</h3>
+          <Select
+            value={countType}
+            onValueChange={handleCountTypeChange}
+          >
+            <SelectTrigger className="w-full">
+              <div className="flex items-center gap-2">
+                <BarChart className="h-4 w-4" />
+                <span>{countType === 'event' ? 'Event Count' : 'Case Count'}</span>
+              </div>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="event" className="flex items-center gap-2">
+                <BarChart className="h-4 w-4" />
+                <span>Event Count</span>
+              </SelectItem>
+              <SelectItem value="case" className="flex items-center gap-2">
+                <BarChart className="h-4 w-4" />
+                <span>Case Count</span>
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        
+        {/* Flow Direction */}
+        <div className="space-y-1">
+          <h3 className="text-sm font-medium">Flow Direction</h3>
+          <Select
+            value={flowDirection}
+            onValueChange={handleDirectionChange}
+          >
+            <SelectTrigger className="w-full">
+              <div className="flex items-center gap-2">
+                {flowDirection === "top-to-bottom" ? (
+                  <ArrowDownIcon className="h-4 w-4" />
+                ) : (
+                  <ArrowRightIcon className="h-4 w-4" />
+                )}
+                <span>{flowDirection === "top-to-bottom" ? "Top to Bottom" : "Left to Right"}</span>
+              </div>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="top-to-bottom" className="flex items-center gap-2">
+                <ArrowDownIcon className="h-4 w-4" />
+                <span>Top to Bottom</span>
+              </SelectItem>
+              <SelectItem value="left-to-right" className="flex items-center gap-2">
+                <ArrowRightIcon className="h-4 w-4" />
+                <span>Left to Right</span>
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        
+        {/* Variant Filter */}
+        <div className="space-y-1">
+          <h3 className="text-sm font-medium">Variants</h3>
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button variant="outline" className="flex items-center gap-1.5 w-full justify-between">
+                <div className="flex items-center gap-1.5">
+                  <LayersIcon className="h-4 w-4 flex-shrink-0" />
+                  <span>Variant Filter</span>
                 </div>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="event" className="flex items-center gap-2">
-                  <BarChart className="h-4 w-4" />
-                  <span>Event Count</span>
-                </SelectItem>
-                <SelectItem value="case" className="flex items-center gap-2">
-                  <BarChart className="h-4 w-4" />
-                  <span>Case Count</span>
-                </SelectItem>
-              </SelectContent>
-            </Select>
-            
-            {/* Variant Filter */}
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button variant="outline" size="sm" className="gap-1.5">
-                  <LayersIcon className="h-4 w-4" />
-                  <span>Variants</span>
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent className="w-80 p-4">
-                <h3 className="font-medium mb-2">Variant Filter</h3>
-                <div className="flex justify-between mb-2">
-                  <Button variant="outline" size="sm" onClick={() => selectTopVariants(10)}>Top 10</Button>
-                  <Button variant="outline" size="sm" onClick={() => selectTopVariants(variants.length)}>All</Button>
-                  <Button variant="outline" size="sm" onClick={() => setSelectedVariants([])}>None</Button>
-                </div>
-                <Separator className="my-3" />
-                <div className="max-h-[300px] overflow-y-auto space-y-2 pr-2">
-                  {variants.map((variant) => (
-                    <div key={variant.id} className="flex items-start gap-2">
-                      <Checkbox 
-                        id={`variant-${variant.id}`}
-                        checked={selectedVariants.includes(variant.id)}
-                        onCheckedChange={() => toggleVariant(variant.id)}
-                      />
-                      <div className="flex flex-col">
-                        <Label 
-                          htmlFor={`variant-${variant.id}`}
-                          className="text-sm font-medium leading-none cursor-pointer"
-                        >
-                          Variant {variant.id} ({variant.count} cases)
-                        </Label>
-                        <div className="flex flex-wrap gap-1 mt-1">
-                          {renderVariantPath(variant.id)}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </PopoverContent>
-            </Popover>
-            
-            {/* Cluster Filter */}
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button variant="outline" size="sm" className="gap-1.5" title="Filter by variant clusters">
-                  <GroupIcon className="h-4 w-4" />
-                  <span>Clusters</span>
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent className="w-80 p-4">
-                <h3 className="font-medium mb-2">Variant Cluster Filter</h3>
-                <p className="text-xs text-muted-foreground mb-3">
-                  Filter the process map by groups of similar variants. Selecting a cluster includes all variants within it.
-                </p>
-                <div className="flex justify-between mb-2">
-                  <Button variant="outline" size="sm" onClick={selectAllClusters}>All</Button>
-                  <Button variant="outline" size="sm" onClick={clearAllClusters}>None</Button>
-                </div>
-                <div className="mb-4 space-y-2">
-                  <h4 className="text-sm">Number of Clusters: {numClusters}</h4>
-                  <Slider
-                    value={[numClusters]}
-                    max={15}
-                    min={2}
-                    step={1}
-                    onValueChange={handleNumClustersChange}
-                  />
-                </div>
-                <Separator className="my-3" />
-                <div className="max-h-[300px] overflow-y-auto space-y-2 pr-2">
-                  {clusters.map((cluster) => (
-                    <div key={cluster.id} className="flex items-start gap-2">
-                      <Checkbox 
-                        id={`cluster-${cluster.id}`}
-                        checked={selectedClusters.includes(cluster.id)}
-                        onCheckedChange={() => toggleCluster(cluster.id)}
-                      />
-                      <div className="flex flex-col">
-                        <Label 
-                          htmlFor={`cluster-${cluster.id}`}
-                          className="text-sm font-medium leading-none cursor-pointer"
-                        >
-                          Cluster {cluster.id} ({cluster.count} cases, {cluster.percentage.toFixed(1)}%)
-                        </Label>
-                        <div className="mt-1 space-y-1">
-                          {cluster.variants.slice(0, 2).map(variantId => (
-                            <div key={variantId} className="flex items-center gap-1 text-xs">
-                              <span className="text-muted-foreground">V{variantId}:</span>
-                              {renderVariantPath(variantId)}
-                            </div>
-                          ))}
-                          {cluster.variants.length > 2 && (
-                            <div className="text-xs text-muted-foreground">
-                              + {cluster.variants.length - 2} more variants
-                            </div>
+                <span className="text-xs text-muted-foreground">{selectedVariants.length} selected</span>
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent className="w-80 p-4" side="right">
+              <h3 className="font-medium mb-2">Variant Filter</h3>
+              <div className="flex justify-between mb-2">
+                <Button variant="outline" size="sm" onClick={() => selectTopVariants(10)}>Top 10</Button>
+                <Button variant="outline" size="sm" onClick={() => selectTopVariants(variants.length)}>All</Button>
+                <Button variant="outline" size="sm" onClick={() => setSelectedVariants([])}>None</Button>
+              </div>
+              <Separator className="my-3" />
+              <div className="max-h-[300px] overflow-y-auto space-y-2 pr-2">
+                {variants.map((variant) => (
+                  <div key={variant.id} className="flex items-start gap-2">
+                    <Checkbox 
+                      id={`variant-${variant.id}`}
+                      checked={selectedVariants.includes(variant.id)}
+                      onCheckedChange={() => toggleVariant(variant.id)}
+                      className={isVariantInSelectedCluster(variant.id) ? "border-primary" : ""}
+                    />
+                    <div className="flex flex-col">
+                      <Label 
+                        htmlFor={`variant-${variant.id}`}
+                        className={`text-sm cursor-pointer ${
+                          isVariantInSelectedCluster(variant.id) ? "font-medium" : ""
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <span>{`Variant ${variant.id + 1}`}</span>
+                          <span className="text-muted-foreground">({variant.count})</span>
+                          {isVariantInSelectedCluster(variant.id) && (
+                            <Badge variant="outline" className="h-5 px-1.5 text-xs border-primary text-primary">
+                              Clustered
+                            </Badge>
                           )}
                         </div>
+                      </Label>
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {renderVariantPath(variant.id)}
                       </div>
                     </div>
-                  ))}
-                </div>
-              </PopoverContent>
-            </Popover>
-            
-            {/* Activity Filter */}
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button variant="outline" size="sm" className="gap-1.5">
-                  <FilterIcon className="h-4 w-4" />
-                  <span>Activities</span>
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent className="w-80 p-4">
-                <h3 className="font-medium mb-2">Activity Filter</h3>
-                <div className="flex justify-between mb-2">
-                  <Button variant="outline" size="sm" onClick={selectAllActivities}>All</Button>
-                  <Button variant="outline" size="sm" onClick={clearAllActivities}>None</Button>
-                </div>
-                <Separator className="my-3" />
-                <div className="max-h-[300px] overflow-y-auto space-y-2 pr-2">
-                  {sortedActivities.map((node) => (
-                    <div key={node.id} className="flex items-center gap-2">
-                      <Checkbox 
-                        id={`activity-${node.id}`}
-                        checked={selectedActivities.includes(node.id)}
-                        onCheckedChange={() => toggleActivity(node.id)}
-                      />
-                      <Label 
-                        htmlFor={`activity-${node.id}`}
-                        className="flex items-center gap-2 text-sm cursor-pointer"
-                      >
-                        <div 
-                          className="w-3 h-3 rounded-sm" 
-                          style={{ 
-                            backgroundColor: activityColors.find(ac => ac.activity === node.id)?.color || "#3b82f6" 
-                          }} 
-                        />
-                        <span>{node.label}</span>
-                        <span className="text-muted-foreground">({node.count})</span>
-                      </Label>
-                    </div>
-                  ))}
-                </div>
-              </PopoverContent>
-            </Popover>
-            
-            {/* Path Filter */}
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button variant="outline" size="sm" className="gap-1.5">
-                  <SlidersHorizontalIcon className="h-4 w-4" />
-                  <span>Paths</span>
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent className="w-80 p-4">
-                <h3 className="font-medium mb-2">Path Frequency Threshold</h3>
-                <div className="space-y-4">
-                  <Slider
-                    value={[pathThreshold]}
-                    max={maxPathCount}
-                    step={1}
-                    onValueChange={(value) => setPathThreshold(value[0])}
-                  />
-                  <div className="flex justify-between text-sm text-muted-foreground">
-                    <span>Min: 0</span>
-                    <span>Current: {pathThreshold}</span>
-                    <span>Max: {maxPathCount}</span>
                   </div>
-                  <p className="text-xs text-muted-foreground">
-                    Only show paths with {pathThreshold} or more {countType === 'event' ? 'events' : 'cases'}
-                  </p>
+                ))}
+              </div>
+            </PopoverContent>
+          </Popover>
+        </div>
+        
+        {/* Cluster Filter */}
+        <div className="space-y-1">
+          <h3 className="text-sm font-medium">Clusters</h3>
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button variant="outline" className="flex items-center gap-1.5 w-full justify-between" title="Filter by variant clusters">
+                <div className="flex items-center gap-1.5">
+                  <GroupIcon className="h-4 w-4 flex-shrink-0" />
+                  <span>Cluster Filter</span>
                 </div>
-              </PopoverContent>
-            </Popover>
-            
-            {/* Flow Direction */}
-            <Select
-              value={flowDirection}
-              onValueChange={handleDirectionChange}
-            >
-              <SelectTrigger className="w-[160px]">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="top-to-bottom" className="flex items-center gap-2">
-                  <ArrowDownIcon className="h-4 w-4" />
-                  <span>Top to Bottom</span>
-                </SelectItem>
-                <SelectItem value="left-to-right" className="flex items-center gap-2">
-                  <ArrowRightIcon className="h-4 w-4" />
-                  <span>Left to Right</span>
-                </SelectItem>
-              </SelectContent>
-            </Select>
-            
-            {/* Zoom Controls */}
-            <Button variant="outline" size="icon" onClick={handleZoomOut} title="Zoom out">
-              <ZoomOutIcon className="h-4 w-4" />
-            </Button>
-            <Button variant="outline" size="icon" onClick={handleZoomIn} title="Zoom in">
-              <ZoomInIcon className="h-4 w-4" />
-            </Button>
-            <Button variant="outline" size="icon" onClick={handleReset} title="Reset view">
-              <RefreshCwIcon className="h-4 w-4" />
-            </Button>
-            <Button variant="outline" size="icon" onClick={downloadSvg} title="Download SVG">
-              <DownloadIcon className="h-4 w-4" />
-            </Button>
+                <span className="text-xs text-muted-foreground">{selectedClusters.length} selected</span>
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent className="w-80 p-4" side="right">
+              <h3 className="font-medium mb-2">Variant Cluster Filter</h3>
+              <p className="text-xs text-muted-foreground mb-3">
+                Filter the process map by groups of similar variants. Selecting a cluster includes all variants within it.
+              </p>
+              <div className="flex justify-between mb-2">
+                <Button variant="outline" size="sm" onClick={selectAllClusters}>All</Button>
+                <Button variant="outline" size="sm" onClick={clearAllClusters}>None</Button>
+              </div>
+              <div className="mb-4 space-y-2">
+                <h4 className="text-sm">Number of Clusters: {numClusters}</h4>
+                <Slider
+                  value={[numClusters]}
+                  max={15}
+                  min={2}
+                  step={1}
+                  onValueChange={handleNumClustersChange}
+                />
+              </div>
+              <Separator className="my-3" />
+              <div className="max-h-[300px] overflow-y-auto space-y-2 pr-2">
+                {clusters.map((cluster) => (
+                  <div key={cluster.id} className="flex items-start gap-2">
+                    <Checkbox 
+                      id={`cluster-${cluster.id}`}
+                      checked={selectedClusters.includes(cluster.id)}
+                      onCheckedChange={() => toggleCluster(cluster.id)}
+                    />
+                    <div className="flex flex-col">
+                      <Label 
+                        htmlFor={`cluster-${cluster.id}`}
+                        className="text-sm font-medium leading-none cursor-pointer"
+                      >
+                        Cluster {cluster.id} ({cluster.count} cases, {cluster.percentage.toFixed(1)}%)
+                      </Label>
+                      <div className="mt-1 space-y-1">
+                        {cluster.variants.slice(0, 2).map(variantId => (
+                          <div key={variantId} className="flex items-center gap-1 text-xs">
+                            <span className="text-muted-foreground">V{variantId}:</span>
+                            {renderVariantPath(variantId)}
+                          </div>
+                        ))}
+                        {cluster.variants.length > 2 && (
+                          <div className="text-xs text-muted-foreground">
+                            + {cluster.variants.length - 2} more variants
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </PopoverContent>
+          </Popover>
+        </div>
+        
+        {/* Activity Filter */}
+        <div className="space-y-1">
+          <h3 className="text-sm font-medium">Activities</h3>
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button variant="outline" className="flex items-center gap-1.5 w-full justify-between">
+                <div className="flex items-center gap-1.5">
+                  <FilterIcon className="h-4 w-4 flex-shrink-0" />
+                  <span>Activity Filter</span>
+                </div>
+                <span className="text-xs text-muted-foreground">{selectedActivities.length} selected</span>
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent className="w-80 p-4" side="right">
+              <h3 className="font-medium mb-2">Activity Filter</h3>
+              <div className="flex justify-between mb-2">
+                <Button variant="outline" size="sm" onClick={selectAllActivities}>All</Button>
+                <Button variant="outline" size="sm" onClick={clearAllActivities}>None</Button>
+              </div>
+              <Separator className="my-3" />
+              <div className="max-h-[300px] overflow-y-auto space-y-2 pr-2">
+                {sortedActivities.map((node) => (
+                  <div key={node.id} className="flex items-center gap-2">
+                    <Checkbox 
+                      id={`activity-${node.id}`}
+                      checked={selectedActivities.includes(node.id)}
+                      onCheckedChange={() => toggleActivity(node.id)}
+                    />
+                    <Label 
+                      htmlFor={`activity-${node.id}`}
+                      className="flex items-center gap-2 text-sm cursor-pointer"
+                    >
+                      <div 
+                        className="w-3 h-3 rounded-sm" 
+                        style={{ 
+                          backgroundColor: activityColors.find(ac => ac.activity === node.id)?.color || "#3b82f6" 
+                        }} 
+                      />
+                      <span>{node.label}</span>
+                      <span className="text-muted-foreground">({node.count})</span>
+                    </Label>
+                  </div>
+                ))}
+              </div>
+            </PopoverContent>
+          </Popover>
+        </div>
+        
+        {/* Path Filter */}
+        <div className="space-y-1">
+          <h3 className="text-sm font-medium">Path Threshold</h3>
+          <div className="p-3 border rounded-md space-y-3 bg-white">
+            <Slider
+              value={[pathThreshold]}
+              max={maxPathCount}
+              step={1}
+              onValueChange={(value) => setPathThreshold(value[0])}
+            />
+            <div className="flex justify-between text-sm text-muted-foreground">
+              <span>Min: 0</span>
+              <span>Current: {pathThreshold}</span>
+              <span>Max: {maxPathCount}</span>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Only show paths with {pathThreshold} or more {countType === 'event' ? 'events' : 'cases'}
+            </p>
           </div>
         </div>
-      </CardHeader>
-      <CardContent className="p-0">
+      </div>
+      
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col">
+        {/* Condensed Metrics Bar */}
+        {!loading && processMap?.nodes.length > 0 && (
+          <div className="px-3 py-2 border-b bg-muted/20">
+            <div className="flex items-center justify-center mb-1">
+              <span className="text-xs font-medium text-muted-foreground bg-background/60 px-2 py-0.5 rounded-sm">
+                Overall Dataset Metrics (Not Filtered)
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-3 justify-center items-center">
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-blue-50 border border-blue-100">
+                <div className="w-6 h-6 rounded-full bg-blue-100 flex items-center justify-center">
+                  <FileTextIcon className="w-3.5 h-3.5 text-blue-500" />
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground">Total Cases</div>
+                  <div className="font-semibold text-sm">{originalMap?.nodes.find(n => n.id === 'start')?.caseCount || 0}</div>
+                </div>
+              </div>
+              
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-green-50 border border-green-100">
+                <div className="w-6 h-6 rounded-full bg-green-100 flex items-center justify-center">
+                  <BarChart className="w-3.5 h-3.5 text-green-500" />
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground">Total Events</div>
+                  <div className="font-semibold text-sm">{eventLog.length}</div>
+                </div>
+              </div>
+              
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-purple-50 border border-purple-100">
+                <div className="w-6 h-6 rounded-full bg-purple-100 flex items-center justify-center">
+                  <ZoomInIcon className="w-3.5 h-3.5 text-purple-500" />
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground">Avg. Duration</div>
+                  <div className="font-semibold text-sm">{calculateAvgDuration()}</div>
+                </div>
+              </div>
+              
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-amber-50 border border-amber-100">
+                <div className="w-6 h-6 rounded-full bg-amber-100 flex items-center justify-center">
+                  <LayersIcon className="w-3.5 h-3.5 text-amber-500" />
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground">Variants</div>
+                  <div className="font-semibold text-sm">{variants.length}</div>
+                </div>
+              </div>
+              
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-red-50 border border-red-100">
+                <div className="w-6 h-6 rounded-full bg-red-100 flex items-center justify-center">
+                  <RefreshCwIcon className="w-3.5 h-3.5 text-red-500" />
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground">Rework %</div>
+                  <div className="font-semibold text-sm">{calculateReworkPercentage()}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+        
+        <div className="p-2 flex justify-end gap-2 border-b">
+          {/* Zoom Controls */}
+          <Button variant="outline" size="icon" onClick={handleZoomOut} title="Zoom out">
+            <ZoomOutIcon className="h-4 w-4" />
+          </Button>
+          <Button variant="outline" size="icon" onClick={handleZoomIn} title="Zoom in">
+            <ZoomInIcon className="h-4 w-4" />
+          </Button>
+          <Button variant="outline" size="icon" onClick={handleReset} title="Fit to view">
+            <MaximizeIcon className="h-4 w-4" />
+          </Button>
+          <Button variant="outline" size="icon" onClick={downloadSvg} title="Download SVG">
+            <DownloadIcon className="h-4 w-4" />
+          </Button>
+        </div>
+        
         <div 
           id="process-map-container"
-          className="w-full h-[calc(100vh-13rem)] overflow-hidden flex items-center justify-center"
+          className="w-full flex-1 overflow-hidden flex items-center justify-center"
           style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
           onMouseLeave={handleMouseLeave}
-          title="Click and drag to pan the process map"
+          onWheel={handleMouseWheel}
         >
           {loading ? (
             <div className="flex flex-col items-center justify-center h-full">
@@ -1672,7 +2106,7 @@ const ProcessMap: React.FC<ProcessMapProps> = ({ eventLog }) => {
             />
           )}
         </div>
-      </CardContent>
+      </div>
     </Card>
   );
 };

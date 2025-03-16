@@ -1,4 +1,3 @@
-
 import React from "react";
 import { Button } from "@/components/ui/button";
 import { DownloadIcon, UploadIcon, FileIcon, BarChart3, ListFilter, HelpCircle, GitBranchIcon } from "lucide-react";
@@ -21,10 +20,8 @@ const Navbar: React.FC<NavbarProps> = ({
     <header className="sticky top-0 z-50 w-full border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
       <div className="container flex h-16 items-center justify-between">
         <div className="flex items-center gap-2">
-          <div className="flex items-center justify-center w-10 h-10 rounded-md bg-primary text-primary-foreground font-bold text-lg">
-            PM
-          </div>
-          <span className="font-semibold text-lg">Process Mining Visualizer</span>
+          <img src="icons/header-icon.svg" alt="ProcessMiner" className="w-10 h-10" />
+          <span className="font-semibold text-lg">ProcessMiner</span>
         </div>
 
         {hasData && setViewMode && (
@@ -99,7 +96,7 @@ const Navbar: React.FC<NavbarProps> = ({
             size="icon"
             asChild
           >
-            <a href="https://github.com/your-username/process-mining-visualizer" target="_blank" rel="noopener noreferrer">
+            <a href="https://github.com/your-username/processminer" target="_blank" rel="noopener noreferrer">
               <HelpCircle className="w-4 h-4" />
               <span className="sr-only">Help</span>
             </a>

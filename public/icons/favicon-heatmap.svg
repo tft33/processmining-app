@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg width="64" height="64" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bgGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6d28d9" />
+      <stop offset="100%" stop-color="#7c3aed" />
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="2" result="blur" />
+      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    </filter>
+  </defs>
+  
+  <!-- Background -->
+  <rect width="64" height="64" rx="12" fill="url(#bgGradient)" />
+  
+  <!-- BPMN simplified elements -->
+  <!-- Start event (circle) with heat glow -->
+  <circle cx="12" cy="32" r="6" fill="#22c55e" filter="url(#glow)" />
+  
+  <!-- Hotspot activity (intense usage area) -->
+  <rect x="24" y="20" width="16" height="24" rx="3" ry="3" fill="#ef4444" opacity="0.8" />
+  
+  <!-- Second activity (moderate usage) -->
+  <rect x="46" y="26" width="12" height="12" rx="3" ry="3" fill="#eab308" opacity="0.8" />
+  
+  <!-- Flow connections showing frequency (thicker = more frequent) -->
+  <path d="M18 32 L24 32" stroke="white" stroke-width="3" />
+  <path d="M40 32 L46 32" stroke="white" stroke-width="2" />
+  
+  <!-- Heatmap overlay elements -->
+  <circle cx="32" cy="32" r="10" fill="#ef4444" opacity="0.3" />
+  <circle cx="32" cy="32" r="6" fill="#ef4444" opacity="0.4" />
+  <circle cx="32" cy="32" r="3" fill="#ef4444" opacity="0.6" />
+  
+  <!-- Variant path indicators -->
+  <path d="M12 42 C20 48, 30 48, 46 42" stroke="white" stroke-width="1.5" stroke-dasharray="2,2" opacity="0.6" />
+  <path d="M12 22 C20 16, 30 16, 46 22" stroke="white" stroke-width="1.5" stroke-dasharray="2,2" opacity="0.6" />
+</svg> 
